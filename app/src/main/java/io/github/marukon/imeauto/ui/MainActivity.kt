@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 val imes by viewModel.imes.collectAsState()
                 val groups by viewModel.groups.collectAsState()
                 val isLoading by viewModel.isLoading.collectAsState()
+                val loadFailed by viewModel.loadFailed.collectAsState()
                 val selectedAppForImePick by viewModel.selectedAppForImePick.collectAsState()
                 val isPickingDefaultIme by viewModel.isPickingDefaultIme.collectAsState()
 
@@ -128,7 +129,8 @@ class MainActivity : ComponentActivity() {
                 ) { uri ->
                     if (uri != null) {
                         try {
-                            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            val output = requireNotNull(context.contentResolver.openOutputStream(uri)) { "无法打开目标文件" }
+                            output.use { stream ->
                                 val jsonStr = viewModel.exportConfig(context)
                                 stream.write(jsonStr.toByteArray(Charsets.UTF_8))
                             }
@@ -148,13 +150,10 @@ class MainActivity : ComponentActivity() {
                             val content = context.contentResolver.openInputStream(uri)?.use { stream ->
                                 stream.bufferedReader(Charsets.UTF_8).readText()
                             }
-                            if (!content.isNullOrEmpty()) {
-                                val success = viewModel.importConfig(context, content)
-                                if (success) {
-                                    Toast.makeText(context, "配置导入成功，已立即热重载生效", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "导入失败：JSON 格式不符", Toast.LENGTH_LONG).show()
-                                }
+                            if (!content.isNullOrBlank() && viewModel.importConfig(context, content)) {
+                                Toast.makeText(context, "配置导入成功", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "导入失败：文件为空或配置格式不符", Toast.LENGTH_LONG).show()
                             }
                         } catch (t: Throwable) {
                             Toast.makeText(context, "导入失败: ${t.message}", Toast.LENGTH_LONG).show()
@@ -463,6 +462,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
 
+                                if (loadFailed) {
+                                    item {
+                                        TextButton(onClick = { viewModel.loadData(context) }) {
+                                            Text("应用列表刷新失败，点击重试")
+                                        }
+                                    }
+                                }
+
                                 // List of applications
                                 if (isLoading) {
                                     item {
@@ -475,7 +482,7 @@ class MainActivity : ComponentActivity() {
                                             CircularProgressIndicator()
                                         }
                                     }
-                                } else if (apps.isEmpty()) {
+                                } else if (apps.isEmpty() && !loadFailed) {
                                     item {
                                         Box(
                                             modifier = Modifier

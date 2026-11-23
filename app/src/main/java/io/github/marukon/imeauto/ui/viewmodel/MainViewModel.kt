@@ -1,6 +1,7 @@
 package io.github.marukon.imeauto.ui.viewmodel
 
 import android.content.Context
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.marukon.imeauto.data.AppListLoader
@@ -8,6 +9,8 @@ import io.github.marukon.imeauto.data.ConfigManager
 import io.github.marukon.imeauto.data.model.AppItem
 import io.github.marukon.imeauto.data.model.ImeGroup
 import io.github.marukon.imeauto.data.model.ImeItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +31,12 @@ data class GroupFilterItem(
 )
 
 class MainViewModel : ViewModel() {
+
+    private var installedApps = emptyList<AppItem>()
+    private var loadJob: Job? = null
+    private var frameworkObserver: Job? = null
+    private val _loadFailed = MutableStateFlow(false)
+    val loadFailed: StateFlow<Boolean> = _loadFailed
 
     private val _allApps = MutableStateFlow<List<AppItem>>(emptyList())
     private val _imes = MutableStateFlow<List<ImeItem>>(emptyList())
@@ -96,10 +105,10 @@ class MainViewModel : ViewModel() {
         _allApps,
         _groups
     ) { apps, groups ->
+        val counts = apps.asSequence().mapNotNull { it.assignedImeId }.groupingBy { it }.eachCount()
         groups.map { group ->
-            val targetKey = "${ConfigManager.PREFIX_GROUP}${group.id}"
-            val count = apps.count { it.assignedImeId == targetKey }
-            GroupFilterItem(group.id, group.name, count)
+            val key = "${ConfigManager.PREFIX_GROUP}${group.id}"
+            GroupFilterItem(group.id, group.name, counts[key] ?: 0)
         }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -172,9 +181,9 @@ class MainViewModel : ViewModel() {
         _isModuleActive.value = ConfigManager.isModuleActive(context)
 
         val appContext = context.applicationContext ?: context
-        viewModelScope.launch {
-            ConfigManager.frameworkConnectedFlow.collect { connected ->
-                if (connected || !_isModuleActive.value) {
+        if (frameworkObserver == null) {
+            frameworkObserver = viewModelScope.launch {
+                ConfigManager.frameworkConnectedFlow.collect {
                     _isModuleActive.value = ConfigManager.isModuleActive(appContext)
                 }
             }
@@ -188,33 +197,37 @@ class MainViewModel : ViewModel() {
     }
 
     fun loadData(context: Context) {
-        viewModelScope.launch {
+        if (loadJob?.isActive == true) return
+        val appContext = context.applicationContext
+        loadJob = viewModelScope.launch {
             _isLoading.value = true
-            _isModuleActive.value = ConfigManager.isModuleActive(context)
-            val imes = AppListLoader.loadInstalledImes(context)
-            _imes.value = imes
-            val groups = ConfigManager.getGroups(context)
-            _groups.value = groups
-            _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(context)
+            _loadFailed.value = false
+            try {
+                val imes = AppListLoader.loadInstalledImes(appContext)
+                val imePackages = AppListLoader.loadAllImePackageNames(appContext)
+                val apps = AppListLoader.loadInstalledApps(appContext, imePackages)
 
-            // Sync known IME packages to ConfigManager so system_server gets them
-            val imePackages = AppListLoader.loadAllImePackageNames(context)
-            ConfigManager.setKnownImePackages(context, imePackages, syncNow = false)
-
-            // If a fixed default IME was uninstalled, reset to follow system default ("")
-            val configuredDefault = _defaultImeId.value
-            if (configuredDefault.isNotEmpty() && imes.none { it.id == configuredDefault }) {
-                _defaultImeId.value = ""
-                ConfigManager.setDefaultIme(context, "")
-            } else {
-                ConfigManager.notifyHook(context)
+                _imes.value = imes
+                _groups.value = ConfigManager.getGroups(appContext)
+                _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(appContext)
+                _isModuleActive.value = ConfigManager.isModuleActive(appContext)
+                ConfigManager.setKnownImePackages(appContext, imePackages, syncNow = false)
+                val configuredDefault = ConfigManager.getDefaultIme(appContext)
+                if (configuredDefault.isNotEmpty() && imes.none { it.id == configuredDefault }) {
+                    setDefaultIme(appContext, "")
+                } else {
+                    ConfigManager.notifyHook(appContext)
+                }
+                installedApps = apps
+                refreshAppRules(appContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RuntimeException) {
+                Log.w("MainViewModel", "Unable to refresh installed apps and input methods", e)
+                _loadFailed.value = true
+            } finally {
+                _isLoading.value = false
             }
-
-            val appRules = ConfigManager.getAppRules(context)
-            val apps = AppListLoader.loadInstalledApps(context, appRules)
-            _allApps.value = sortAppList(apps, groups)
-            validateSelectedFilter()
-            _isLoading.value = false
         }
     }
 
@@ -282,35 +295,20 @@ class MainViewModel : ViewModel() {
         _isPickingDefaultIme.value = picking
     }
 
-    private val appListCollator = java.text.Collator.getInstance(java.util.Locale.getDefault()).apply {
-        strength = java.text.Collator.PRIMARY
-    }
-
-    private fun sortAppList(list: List<AppItem>, groups: List<ImeGroup> = _groups.value): List<AppItem> {
-        val groupMap = groups.associate { it.id to it.targetImeId }
-        return list.sortedWith(
-            compareByDescending<AppItem> {
-                isEffectiveCustomRule(it.assignedImeId, groupMap)
-            }.thenComparator { a, b ->
-                val comp = appListCollator.compare(a.name, b.name)
-                if (comp != 0) comp else a.packageName.compareTo(b.packageName)
-            }
-        )
+    private fun refreshAppRules(context: Context) {
+        val rules = ConfigManager.getAppRules(context)
+        val groupMap = _groups.value.associate { it.id to it.targetImeId }
+        val (configured, others) = installedApps.map { app ->
+            val rule = rules[app.packageName]
+            if (rule == null) app else app.copy(assignedImeId = rule)
+        }.partition { isEffectiveCustomRule(it.assignedImeId, groupMap) }
+        _allApps.value = configured + others
+        validateSelectedFilter()
     }
 
     fun updateAppIme(context: Context, packageName: String, imeId: String?) {
         ConfigManager.setAppRule(context, packageName, imeId)
-
-        // Immediately update and re-sort so customized apps are hoisted to the top!
-        val updated = _allApps.value.map { app ->
-            if (app.packageName == packageName) {
-                app.copy(assignedImeId = imeId)
-            } else {
-                app
-            }
-        }
-        _allApps.value = sortAppList(updated)
-        validateSelectedFilter()
+        refreshAppRules(context)
         _selectedAppForImePick.value = null
     }
 
@@ -321,10 +319,8 @@ class MainViewModel : ViewModel() {
 
     fun updateGroup(context: Context, group: ImeGroup) {
         ConfigManager.updateGroup(context, group)
-        val updatedGroups = ConfigManager.getGroups(context)
-        _groups.value = updatedGroups
-        _allApps.value = sortAppList(_allApps.value, updatedGroups)
-        validateSelectedFilter()
+        _groups.value = ConfigManager.getGroups(context)
+        refreshAppRules(context)
     }
 
     fun deleteGroup(context: Context, groupId: String) {
@@ -332,16 +328,8 @@ class MainViewModel : ViewModel() {
             setSelectedFilter("ALL")
         }
         ConfigManager.deleteGroup(context, groupId)
-        val updatedGroups = ConfigManager.getGroups(context)
-        _groups.value = updatedGroups
-
-        // Re-evaluate assigned rules for affected apps
-        val appRules = ConfigManager.getAppRules(context)
-        val updated = _allApps.value.map { app ->
-            app.copy(assignedImeId = appRules[app.packageName])
-        }
-        _allApps.value = sortAppList(updated, updatedGroups)
-        validateSelectedFilter()
+        _groups.value = ConfigManager.getGroups(context)
+        refreshAppRules(context)
     }
 
     fun exportConfig(context: Context): String {

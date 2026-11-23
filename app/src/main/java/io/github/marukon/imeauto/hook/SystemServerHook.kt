@@ -22,8 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,6 +47,7 @@ object SystemServerHook {
     )
 
     private class UserSessionState {
+        val lastFocusCheckTime = AtomicLong(0L)
         @Volatile var dynamicDefaultIme: String = ""
         @Volatile var isCustomImeActive: Boolean = false
         @Volatile var lastProgrammaticTarget: String? = null
@@ -73,10 +73,9 @@ object SystemServerHook {
     private var systemContext: Context? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val switchExecutor: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor().apply {
-            (this as? java.util.concurrent.ScheduledThreadPoolExecutor)?.removeOnCancelPolicy = true
-        }
+    private val switchExecutor = ScheduledThreadPoolExecutor(1).apply {
+        removeOnCancelPolicy = true
+    }
 
     @Volatile private var isForegroundHookInstalled = false
     @Volatile private var isImmsHookInstalled = false
@@ -103,8 +102,6 @@ object SystemServerHook {
 
     @Volatile private var currentForegroundPackage: String? = null
     @Volatile private var currentUserId = 0
-
-    private val lastFocusCheckTime = AtomicLong(0L)
 
     private fun stateFor(userId: Int): UserSessionState {
         return userStates.computeIfAbsent(userId) { UserSessionState() }
@@ -378,13 +375,12 @@ object SystemServerHook {
             return
         }
 
-        val now = android.os.SystemClock.uptimeMillis()
-        val last = lastFocusCheckTime.get()
-        val needsEvaluation = isPackageChanged || state.lastEvaluatedPackage != packageName
-        val shouldCheck = needsEvaluation ||
-            (aggressiveRecheck && state.isCustomImeActive && now - last > 150 && lastFocusCheckTime.compareAndSet(last, now))
-
-        if (!shouldCheck) return
+        if (!isPackageChanged && state.lastEvaluatedPackage == packageName) {
+            if (!aggressiveRecheck || !state.isCustomImeActive) return
+            val now = android.os.SystemClock.uptimeMillis()
+            val last = state.lastFocusCheckTime.get()
+            if (now - last <= 150 || !state.lastFocusCheckTime.compareAndSet(last, now)) return
+        }
 
         applyRuleForPackage(packageName, userId, triggerSource = "StartInput")
     }
@@ -862,7 +858,7 @@ object SystemServerHook {
         switchExecutor.execute {
             try {
                 val stale = synchronized(stateLock) {
-                    !force && (packageName != currentForegroundPackage || userId != currentUserId)
+                    packageName != currentForegroundPackage || userId != currentUserId
                 }
                 if (stale) return@execute
 
@@ -1048,7 +1044,7 @@ object SystemServerHook {
 
     private fun verifyAndEnforceIme(expectedIme: String, source: String, targetUser: Int) {
         val state = stateFor(targetUser)
-        if (state.userOverriddenInSession || !isGlobalEnabled) return
+        if (!aggressiveRecheck || state.userOverriddenInSession || !isGlobalEnabled) return
         if (!isValidImeId(expectedIme) || !isImeInstalledAndEnabled(expectedIme, targetUser)) return
         if (HookUtils.normalizeImeId(state.lastProgrammaticTarget) != HookUtils.normalizeImeId(expectedIme)) {
             return

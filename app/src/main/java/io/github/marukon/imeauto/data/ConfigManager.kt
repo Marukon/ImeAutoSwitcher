@@ -259,24 +259,28 @@ object ConfigManager {
         return buildFullConfigJson(context)
     }
 
+    private val backupKeys = setOf(
+        KEY_GLOBAL_ENABLED, KEY_DEFAULT_IME, KEY_AGGRESSIVE_RECHECK,
+        KEY_APP_RULES, KEY_GROUPS, KEY_KNOWN_IME_PACKAGES
+    )
+
+    private fun parseBackupBoolean(value: String): Boolean = when {
+        value.equals("true", ignoreCase = true) -> true
+        value.equals("false", ignoreCase = true) -> false
+        else -> throw IllegalArgumentException("Invalid boolean in backup")
+    }
+
     fun importConfigJson(context: Context, configJson: String): Boolean = synchronized(configLock) {
         return try {
             val map = json.decodeFromString<Map<String, String>>(configJson)
-            val editor = getPrefs(context).edit()
-
-            editor.putBoolean(KEY_GLOBAL_ENABLED, map[KEY_GLOBAL_ENABLED]?.toBoolean() ?: true)
-            editor.putString(KEY_DEFAULT_IME, map[KEY_DEFAULT_IME] ?: "")
-            editor.putBoolean(KEY_AGGRESSIVE_RECHECK, map[KEY_AGGRESSIVE_RECHECK]?.toBoolean() ?: false)
-
-            val groupsList = runCatching {
-                map[KEY_GROUPS]?.let { json.decodeFromString<List<ImeGroup>>(it) }
-            }.getOrNull() ?: emptyList()
-
-            val rulesMap = runCatching {
-                map[KEY_APP_RULES]?.let { json.decodeFromString<Map<String, String>>(it) }
-            }.getOrNull() ?: emptyMap()
-
+            require(map.keys.any { it in backupKeys }) { "No recognized configuration fields" }
+            val enabled = map[KEY_GLOBAL_ENABLED]?.let(::parseBackupBoolean) ?: true
+            val recheck = map[KEY_AGGRESSIVE_RECHECK]?.let(::parseBackupBoolean) ?: false
+            val groupsList = map[KEY_GROUPS]?.let { json.decodeFromString<List<ImeGroup>>(it) }.orEmpty()
+            val rulesMap = map[KEY_APP_RULES]?.let { json.decodeFromString<Map<String, String>>(it) }.orEmpty()
+            val knownPackages = map[KEY_KNOWN_IME_PACKAGES]?.let { json.decodeFromString<List<String>>(it).toSet() }
             val groupIds = groupsList.map { it.id }.toSet()
+            require(groupIds.size == groupsList.size && groupIds.none { it.isBlank() }) { "Invalid group IDs" }
             val cleanedRules = rulesMap.filterValues { rule ->
                 if (rule.startsWith(PREFIX_GROUP)) {
                     val gId = rule.removePrefix(PREFIX_GROUP)
@@ -285,16 +289,14 @@ object ConfigManager {
                     true
                 }
             }
+            val editor = getPrefs(context).edit()
+            editor.putBoolean(KEY_GLOBAL_ENABLED, enabled)
+            editor.putString(KEY_DEFAULT_IME, map[KEY_DEFAULT_IME] ?: "")
+            editor.putBoolean(KEY_AGGRESSIVE_RECHECK, recheck)
             editor.putString(KEY_APP_RULES, json.encodeToString(cleanedRules))
             editor.putString(KEY_GROUPS, json.encodeToString(groupsList))
 
-            map[KEY_KNOWN_IME_PACKAGES]?.let { rawKnown ->
-                runCatching {
-                    json.decodeFromString<List<String>>(rawKnown).toSet()
-                }.getOrNull()?.let { knownSet ->
-                    editor.putStringSet(KEY_KNOWN_IME_PACKAGES, knownSet)
-                }
-            }
+            knownPackages?.let { editor.putStringSet(KEY_KNOWN_IME_PACKAGES, it) }
 
             editor.apply()
             notifyHook(context)

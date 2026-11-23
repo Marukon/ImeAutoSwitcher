@@ -41,10 +41,10 @@ object AppListLoader {
         val fromImm = imm.inputMethodList.map { it.packageName }.toSet()
         val fromQuery = try {
             val intent = Intent(InputMethod.SERVICE_INTERFACE)
-            pm.queryIntentServices(intent, PackageManager.MATCH_ALL or PackageManager.GET_META_DATA)
+            pm.queryIntentServices(intent, PackageManager.MATCH_ALL)
                 .mapNotNull { it.serviceInfo?.packageName }
                 .toSet()
-        } catch (t: Throwable) {
+        } catch (e: RuntimeException) {
             emptySet()
         }
         fromImm + fromQuery
@@ -52,11 +52,17 @@ object AppListLoader {
 
     suspend fun loadInstalledApps(
         context: Context,
-        appRules: Map<String, String>
+        imePackages: Set<String>
     ): List<AppItem> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
-        val imePackages = loadAllImePackageNames(context)
-        val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        val installedApps = pm.getInstalledApplications(0)
+        val launchablePackages = mutableSetOf<String>()
+        for (category in listOf(Intent.CATEGORY_INFO, Intent.CATEGORY_LAUNCHER)) {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
+            pm.queryIntentActivities(intent, 0).mapNotNullTo(launchablePackages) {
+                it.activityInfo?.packageName
+            }
+        }
 
         val result = mutableListOf<AppItem>()
         for (info in installedApps) {
@@ -64,7 +70,7 @@ object AppListLoader {
             if (info.packageName == context.packageName) continue
 
             val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val isLaunchable = pm.getLaunchIntentForPackage(info.packageName) != null
+            val isLaunchable = info.packageName in launchablePackages
             val appName = info.loadLabel(pm).toString()
             val icon = info.loadIcon(pm)
             val isIme = imePackages.contains(info.packageName)
@@ -76,7 +82,6 @@ object AppListLoader {
                     isSystem = isSystem,
                     isLaunchable = isLaunchable,
                     isImeApp = isIme,
-                    assignedImeId = appRules[info.packageName],
                     icon = icon
                 )
             )
@@ -86,14 +91,9 @@ object AppListLoader {
             strength = java.text.Collator.PRIMARY
         }
 
-        // Sort: customized first (excluding keep-current), then by localized collation, then by packageName
-        result.sortedWith(
-            compareByDescending<AppItem> {
-                it.assignedImeId != null && it.assignedImeId != ConfigManager.RULE_KEEP_CURRENT
-            }.thenComparator { a, b ->
-                val comp = collator.compare(a.name, b.name)
-                if (comp != 0) comp else a.packageName.compareTo(b.packageName)
-            }
-        )
+        result.sortedWith { a, b ->
+            val byName = collator.compare(a.name, b.name)
+            if (byName != 0) byName else a.packageName.compareTo(b.packageName)
+        }
     }
 }
