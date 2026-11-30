@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -111,7 +112,7 @@ fun GroupManagerDialog(
                     ) {
                         items(groups, key = { it.id }) { group ->
                             val targetImeLabel = if (group.targetImeId == ConfigManager.RULE_KEEP_CURRENT || group.targetImeId.isEmpty()) {
-                                "保持当前不变"
+                                "保持当前输入法"
                             } else {
                                 allImes.firstOrNull { it.id == group.targetImeId }?.label ?: group.targetImeId
                             }
@@ -134,16 +135,19 @@ fun GroupManagerDialog(
                                         modifier = Modifier.size(24.dp)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).clickable { groupToPickImeFor = group }
+                                            .heightIn(min = 48.dp),
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
                                         Text(
                                             text = group.name,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
                                         )
                                         Text(
-                                            text = "指派: $targetImeLabel (点击更改)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.clickable { groupToPickImeFor = group }
+                                            text = "输入法：$targetImeLabel",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                     IconButton(onClick = { editingGroup = group }) {
@@ -212,7 +216,7 @@ fun GroupManagerDialog(
                                     onClick = { selectedImeId = ConfigManager.RULE_KEEP_CURRENT }
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(text = "保持当前不变")
+                                Text(text = "保持当前输入法")
                             }
                         }
                         items(allImes, key = { it.id }) { ime ->
@@ -304,7 +308,7 @@ fun GroupManagerDialog(
     // Sub-dialog: Pick IME for existing group
     groupToPickImeFor?.let { group ->
         ImeSelectDialog(
-            title = "为 [${group.name}] 选择批量目标输入法",
+            title = "“${group.name}”的输入法",
             currentSelectedId = group.targetImeId,
             allowDefaultOption = false,
             allowKeepCurrent = true,

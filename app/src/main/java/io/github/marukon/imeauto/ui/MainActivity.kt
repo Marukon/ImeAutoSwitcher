@@ -500,7 +500,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         // App-Specific IME Selection Dialog
-                        selectedAppForImePick?.let { targetApp ->
+                        selectedAppForImePick?.takeUnless { showGroupManagerDialog }?.let { targetApp ->
                             ImeSelectDialog(
                                 title = "选择 ${targetApp.name} 的输入法",
                                 currentSelectedId = targetApp.assignedImeId,
@@ -509,7 +509,6 @@ class MainActivity : ComponentActivity() {
                                 imes = imes,
                                 groups = groups,
                                 onManageGroupsClick = {
-                                    viewModel.selectAppForImePick(null)
                                     showGroupManagerDialog = true
                                 },
                                 onSelectIme = { imeId ->

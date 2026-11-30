@@ -110,7 +110,7 @@ fun ImeSelectDialog(
                         items(groups, key = { "group_${it.id}" }) { group ->
                             val groupKey = "${ConfigManager.PREFIX_GROUP}${group.id}"
                             val targetImeName = if (group.targetImeId == ConfigManager.RULE_KEEP_CURRENT || group.targetImeId.isEmpty()) {
-                                "保持不变"
+                                "保持当前输入法"
                             } else {
                                 imes.firstOrNull { it.id == group.targetImeId }?.label ?: group.targetImeId
                             }

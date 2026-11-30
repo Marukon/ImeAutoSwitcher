@@ -211,6 +211,11 @@ object ClipboardSyncHook {
         if (!state.hasClip) return
         if (state.notifiedPackages.contains(targetPkg)) return
 
+        val ctx = systemContext ?: return
+        val selected = ImmsBridge.getSelectedImeInImms(userId)
+            ?: HookUtils.getSecureStringForUser(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, userId)
+        if (selected?.substringBefore('/') != targetPkg) return
+
         val cs = clipboardServiceInstance ?: return
         val lock = clipboardLock ?: return
         val getClipboard = getClipboardLockedMethod ?: return

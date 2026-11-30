@@ -57,42 +57,19 @@ jobs:
 
       - name: Extract Version & Prepare Release Metadata
         id: meta
+        env:
+          TAG_OVERRIDE: ${{ inputs.tag_override }}
         run: |
+          set -euo pipefail
           VERSION_NAME=$(grep -E '^\s*versionName\s*=\s*' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' | tr -d '[:space:]')
           VERSION_CODE=$(grep -E '^\s*versionCode\s*=\s*' app/build.gradle.kts | sed -E 's/.*=\s*([0-9]+).*/\1/' | tr -d '[:space:]')
           
           echo "Extracted from code: versionName=$VERSION_NAME, versionCode=$VERSION_CODE"
-          AUTO_TAG="v${VERSION_NAME}"
-          
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag_override }}"
-            if [ -z "$TAG" ]; then
-              TAG="$AUTO_TAG"
-            fi
-            
-            TITLE="${{ github.event.inputs.release_title }}"
-            if [ -z "$TITLE" ]; then
-              TITLE="ImeAutoSwitcher ${TAG}"
-            fi
-            
-            NOTES="${{ github.event.inputs.release_notes }}"
-            if [ -z "$NOTES" ]; then
-              NOTES="Release ${TAG} (code ${VERSION_CODE}) for ImeAutoSwitcher (LSPosed API 102)."
-            fi
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            TITLE="ImeAutoSwitcher ${TAG}"
-            NOTES="Release ${TAG} (code ${VERSION_CODE}) for ImeAutoSwitcher (LSPosed API 102)."
-          else
-            TAG="$AUTO_TAG"
-            TITLE="ImeAutoSwitcher ${TAG}"
-            NOTES="Release ${TAG} (code ${VERSION_CODE}) for ImeAutoSwitcher (LSPosed API 102)."
-          fi
-          
-          echo "Release target: TAG=${TAG}, TITLE=${TITLE}"
-          echo "TAG_NAME=${TAG}" >> $GITHUB_OUTPUT
-          echo "TITLE=${TITLE}" >> $GITHUB_OUTPUT
-          echo "NOTES=${NOTES}" >> $GITHUB_OUTPUT
+          TAG="${TAG_OVERRIDE:-v${VERSION_NAME}}"
+          git check-ref-format "refs/tags/$TAG"
+          [[ "$TAG" != -* ]]
+          echo "TAG_NAME=$TAG" >> "$GITHUB_OUTPUT"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           
           APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           cp "${APK_PATH}" "./ImeAutoSwitcher-release.apk"
@@ -102,10 +79,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
           TAG: ${{ steps.meta.outputs.TAG_NAME }}
-          TITLE: ${{ steps.meta.outputs.TITLE }}
-          NOTES: ${{ steps.meta.outputs.NOTES }}
+          TITLE: ${{ inputs.release_title }}
+          NOTES: ${{ inputs.release_notes }}
+          VERSION_CODE: ${{ steps.meta.outputs.VERSION_CODE }}
           APK_FILE: ${{ steps.meta.outputs.APK_FILE }}
         run: |
+          set -euo pipefail
+          TITLE="${TITLE:-ImeAutoSwitcher ${TAG}}"
+          if [[ -z "$NOTES" ]]; then NOTES="Release ${TAG} (code ${VERSION_CODE}) for ImeAutoSwitcher (LSPosed API 102)."; fi
           echo "Checking release ${TAG} on Xposed-Modules-Repo/io.github.marukon.imeauto..."
           TARGET_REPO="Xposed-Modules-Repo/io.github.marukon.imeauto"
           if gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
@@ -130,7 +111,7 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git remote add lsposed "https://${LSP_TOKEN}@github.com/Xposed-Modules-Repo/io.github.marukon.imeauto.git" || git remote set-url lsposed "https://${LSP_TOKEN}@github.com/Xposed-Modules-Repo/io.github.marukon.imeauto.git"
-          git push lsposed main:main || git push lsposed main:main --force
+          git push lsposed main:main
           echo "Codebase successfully synced to LSPosed distribution repo."
 
       - name: Clean up Keystore and Build Artifacts

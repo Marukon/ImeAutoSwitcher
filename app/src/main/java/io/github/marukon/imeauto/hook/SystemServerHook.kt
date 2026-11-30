@@ -880,7 +880,7 @@ object SystemServerHook {
             if (rule is AppRule.Keyboard && state.userOverriddenInSession) return
             state.session.apply(
                 rule,
-                fallback = { resolveFallbackDefaultIme(userId, state) },
+                fallback = { resolveFallbackDefaultIme(userId, state, entering = rule is AppRule.Keyboard && !state.session.needsRestore) },
                 sameIme = { a, b -> HookUtils.normalizeImeId(a) == HookUtils.normalizeImeId(b) }
             ) { target ->
                 applyImeSwitch(target, "$triggerSource:$packageName", userId, packageName, generation)
@@ -888,8 +888,7 @@ object SystemServerHook {
         }
     }
 
-    private fun ensureDynamicDefaultCached(userId: Int, state: UserSessionState) {
-        if (state.dynamicDefaultIme.isNotEmpty()) return
+    private fun captureCurrentIme(userId: Int, state: UserSessionState) {
         val ctx = systemContext ?: HookUtils.getSystemContext() ?: return
         val currentIme = ImmsBridge.getSelectedImeInImms(userId)
             ?: HookUtils.getSecureStringForUser(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, userId)
@@ -898,8 +897,9 @@ object SystemServerHook {
         }
     }
 
-    private fun resolveFallbackDefaultIme(userId: Int, state: UserSessionState): String {
-        ensureDynamicDefaultCached(userId, state)
+    private fun resolveFallbackDefaultIme(userId: Int, state: UserSessionState, entering: Boolean): String {
+        // A previous session may have restored a fixed fallback different from its original keyboard.
+        if (entering) captureCurrentIme(userId, state)
         val configured = configuredDefaultIme
         if (isImeInstalledAndEnabled(configured, userId)) return configured
         return state.dynamicDefaultIme
@@ -1006,15 +1006,14 @@ object SystemServerHook {
             ?: HookUtils.getSecureStringForUser(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, targetUser)
         if (HookUtils.normalizeImeId(current) != HookUtils.normalizeImeId(expectedIme)) {
             HookUtils.log("Recheck [$source] (user=$targetUser): mismatch ($current != $expectedIme), enforcing...")
-            if (ImmsBridge.switchSynchronously(ctx, expectedIme, targetUser) == ImmsBridge.SwitchResult.UNAVAILABLE) {
-                HookUtils.putSecureStringForUser(
-                    ctx.contentResolver,
-                    Settings.Secure.DEFAULT_INPUT_METHOD,
-                    expectedIme,
-                    targetUser
-                )
+            when (ImmsBridge.switchSynchronously(ctx, expectedIme, targetUser)) {
+                ImmsBridge.SwitchResult.NOT_ENABLED -> return
+                ImmsBridge.SwitchResult.UNAVAILABLE -> if (!HookUtils.putSecureStringForUser(
+                    ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, expectedIme, targetUser
+                )) return
+                else -> Unit
             }
-            ClipboardSyncHook.notifyMissedClipForIme(expectedIme, targetUser)
+            switchExecutor.execute { ClipboardSyncHook.notifyMissedClipForIme(expectedIme, targetUser) }
         }
     }
 }

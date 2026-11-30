@@ -279,6 +279,9 @@ class MainViewModel : ViewModel() {
             if (rule == null) app else app.copy(assignedImeId = rule)
         }.partition { it.assignedImeId != null }
         _allApps.value = configured + others
+        _selectedAppForImePick.value?.let { selected ->
+            _selectedAppForImePick.value = _allApps.value.firstOrNull { it.packageName == selected.packageName }
+        }
         validateSelectedFilter()
     }
 
