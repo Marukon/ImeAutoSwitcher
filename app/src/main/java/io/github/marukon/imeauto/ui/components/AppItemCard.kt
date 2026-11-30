@@ -54,10 +54,10 @@ fun AppItemCard(
         val rule = app.assignedImeId
         when {
             rule == null -> {
-                if (app.isImeApp) "保持不变" else "不修改"
+                if (app.isImeApp) "默认保留" else "默认规则"
             }
             rule == ConfigManager.RULE_KEEP_CURRENT -> {
-                "保持不变"
+                "保持当前输入法"
             }
             rule.startsWith(ConfigManager.PREFIX_GROUP) -> {
                 val groupId = rule.removePrefix(ConfigManager.PREFIX_GROUP)
@@ -69,17 +69,12 @@ fun AppItemCard(
                 }
             }
             else -> {
-                allImes.firstOrNull { it.id == rule }?.label ?: rule
+                allImes.firstOrNull { it.id == rule }?.label ?: "输入法不可用"
             }
         }
     }
 
-    // IME apps only count as customized if explicitly assigned to another IME or group
-    val isCustomized = if (app.isImeApp) {
-        app.assignedImeId != null && app.assignedImeId != ConfigManager.RULE_KEEP_CURRENT
-    } else {
-        app.assignedImeId != null
-    }
+    val isCustomized = app.assignedImeId != null
 
     val iconBitmap = remember(app.icon) {
         app.icon?.let { drawable ->
@@ -98,6 +93,7 @@ fun AppItemCard(
     }
 
     Card(
+        onClick = onSelectImeClick,
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isCustomized) {
@@ -119,7 +115,7 @@ fun AppItemCard(
             if (iconBitmap != null) {
                 Image(
                     bitmap = iconBitmap,
-                    contentDescription = app.name,
+                    contentDescription = null,
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
@@ -203,7 +199,6 @@ fun AppItemCard(
 
             // Assigned IME / Group Selector Pill
             Surface(
-                onClick = onSelectImeClick,
                 shape = RoundedCornerShape(8.dp),
                 color = when {
                     isCustomized -> MaterialTheme.colorScheme.primaryContainer

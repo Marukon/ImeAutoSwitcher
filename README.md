@@ -6,13 +6,13 @@
 
 <p align="center">
   <b>Android 应用感知输入法自动无感切换模块</b><br>
-  <sub>A modern, zero-overhead LSPosed module for per-app IME auto switching.</sub>
+  <sub>Per-app keyboard rules for Android, powered by LSPosed.</sub>
 </p>
 
 <p align="center">
   <a href="https://github.com/Xposed-Modules-Repo/io.github.marukon.imeauto/releases"><img src="https://img.shields.io/badge/Release-LSPosed%20Repo-blue?style=flat-square&logo=android" alt="Download Release" /></a>
   <a href="https://github.com/libxposed"><img src="https://img.shields.io/badge/LibXposed-API%20102-brightgreen?style=flat-square" alt="LibXposed API 102" /></a>
-  <img src="https://img.shields.io/badge/Android-9.0--16%20(ColorOS%2016)-orange?style=flat-square" alt="Android Compatibility" />
+  <img src="https://img.shields.io/badge/Android-11--16%20(ColorOS%2016)-orange?style=flat-square" alt="Android Compatibility" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-lightgrey?style=flat-square" alt="License" /></a>
 </p>
 
@@ -36,20 +36,10 @@
 
 ### 🌟 核心特性
 
-- ⚡ **零后台常驻、零功耗待机**  
-  逻辑全量注入至系统服务骨干进程 `system_server` 中，纯系统事件驱动。无需后台服务保活，无需无障碍常驻，待机 CPU 占用率为绝对 0%。
-
-- 🚀 **毫秒级无感切换**  
-  挂钩底层 `TaskFragment.setResumedActivity` 与输入焦点判定。切换判定与应用转场动画并发完成，键盘拉起即为目标输入法。
-
-- 🔄 **真正免重启热重载**  
-  基于系统底层的 `Settings.Global` 配合 `ContentObserver` 实时监听。App 界面调整规则后即时热同步至内存字典，无需重启手机或系统服务。
-
-- 🛡️ **严格特权隔离**  
-  在系统层执行切换时使用 `Binder.clearCallingIdentity()` 恢复为 `system_server` (UID 1000) 最高特权，彻底消除 Android 14/15/16 定制 ROM 下的跨进程权限拒绝问题。
-
-- 🎨 **现代 Material 3 界面**  
-  动态枚举系统已启用输入法，支持模糊搜索应用、分类筛选（全部/用户/系统/已配置），智能隐藏无桌面图标组件。
+- **为应用分配键盘**：打开指定应用时切换到专属输入法，离开后可以恢复切换前的键盘或指定的回退输入法。
+- **保持当前输入法**：进入这类应用时保留当前键盘。输入法应用默认采用此行为，避免打开键盘设置时来回切换。
+- **分组管理**：多个应用可以共用一个分组；修改分组的目标键盘，成员应用随之更新。
+- **即时调整**：系统框架加载模块后可直接修改规则，无需再次重启。模块由前台应用和输入焦点事件驱动，无需常驻应用服务。
 
 ---
 
@@ -58,7 +48,7 @@
 - **已实测验证系统**：
   - **OnePlus 12 (一加 12)**：ColorOS 16 (Android 16，SDK 36) + KernelSU + LSPosed，实测功能完整稳定。
 - **其他系统说明**：
-  - 理论支持 Android 9.0 ~ 16。由于各品牌厂商定制系统（如 HyperOS、OriginOS、One UI 等）底层对系统框架与输入法调度逻辑存在差异，**其他机型与系统请自行测试**。遇到问题欢迎提交 [Issues](https://github.com/Marukon/ImeAutoSwitcher/issues) 并附带系统日志反馈。
+  - APK 最低支持 Android 11（API 30）。系统服务适配取决于 Android 版本和厂商 ROM；遇到切换问题可在 [Issues](https://github.com/Marukon/ImeAutoSwitcher/issues) 附上机型、系统和模块日志。
 - **环境要求**：
   - Root 方案：KernelSU / APatch / Magisk
   - 框架版本：LSPosed（建议使用 LSPosed Modern 或支持 API 102 的版本）
@@ -73,7 +63,9 @@
 4. 打开 **ImeAutoSwitcher** 应用：
    - 设定全局默认输入法（如常用的日常输入法）；
    - 在应用列表中为目标应用（如微信）分配专属输入法（如豆包输入法）；
-   - 配置即刻生效，无需二次重启。
+   - 在「已设规则」里可找到单独指定键盘、保持当前输入法和使用分组的应用。选回「使用默认规则」即可移除应用规则。
+
+例如：从微信的专属键盘进入采用默认规则的浏览器，会恢复回退键盘。若浏览器设为「保持当前输入法」，则继续使用微信的键盘，直到进入采用默认规则的普通应用。
 
 ---
 

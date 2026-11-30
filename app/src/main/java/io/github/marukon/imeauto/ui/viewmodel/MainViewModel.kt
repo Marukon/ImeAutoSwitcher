@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.marukon.imeauto.data.AppListLoader
+import io.github.marukon.imeauto.data.AppRule
+import io.github.marukon.imeauto.data.RulePolicy
 import io.github.marukon.imeauto.data.ConfigManager
 import io.github.marukon.imeauto.data.model.AppItem
 import io.github.marukon.imeauto.data.model.ImeGroup
@@ -56,8 +58,8 @@ class MainViewModel : ViewModel() {
     private val _aggressiveRecheck = MutableStateFlow(false)
     val aggressiveRecheck: StateFlow<Boolean> = _aggressiveRecheck
 
-    private val _isModuleActive = MutableStateFlow(false)
-    val isModuleActive: StateFlow<Boolean> = _isModuleActive
+    private val _moduleStatus = MutableStateFlow(ConfigManager.ModuleStatus.NOT_DETECTED)
+    val moduleStatus: StateFlow<ConfigManager.ModuleStatus> = _moduleStatus
 
     private val _selectedAppForImePick = MutableStateFlow<AppItem?>(null)
     val selectedAppForImePick: StateFlow<AppItem?> = _selectedAppForImePick
@@ -83,13 +85,7 @@ class MainViewModel : ViewModel() {
 
         for (app in apps) {
             val rule = app.assignedImeId ?: continue
-            if (rule == ConfigManager.RULE_KEEP_CURRENT) continue
-            val effectiveIme = if (rule.startsWith(ConfigManager.PREFIX_GROUP)) {
-                val gid = rule.removePrefix(ConfigManager.PREFIX_GROUP)
-                groupMap[gid]?.takeIf { it != ConfigManager.RULE_KEEP_CURRENT && it.isNotEmpty() }
-            } else {
-                rule
-            }
+            val effectiveIme = (RulePolicy.resolve(rule, groupMap) { app.isImeApp } as? AppRule.Keyboard)?.id
             if (!effectiveIme.isNullOrEmpty()) {
                 counts[effectiveIme] = (counts[effectiveIme] ?: 0) + 1
             }
@@ -112,15 +108,6 @@ class MainViewModel : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
-    private fun isEffectiveCustomRule(rule: String?, groupMap: Map<String, String>): Boolean {
-        if (rule.isNullOrEmpty() || rule == ConfigManager.RULE_KEEP_CURRENT) return false
-        if (rule.startsWith(ConfigManager.PREFIX_GROUP)) {
-            val gid = rule.removePrefix(ConfigManager.PREFIX_GROUP)
-            val target = groupMap[gid]
-            return !target.isNullOrEmpty() && target != ConfigManager.RULE_KEEP_CURRENT
-        }
-        return true
-    }
 
     val filteredApps: StateFlow<List<AppItem>> = combine(
         _allApps,
@@ -141,7 +128,7 @@ class MainViewModel : ViewModel() {
                 filter == "USER" -> !app.isSystem && !app.isImeApp
                 filter == "SYSTEM" -> app.isSystem && !app.isImeApp
                 filter == "IME_APPS" -> app.isImeApp
-                filter == "CONFIGURED" -> isEffectiveCustomRule(app.assignedImeId, groupMap)
+                filter == "CONFIGURED" -> app.assignedImeId != null
                 filter == "GROUPED" -> app.assignedImeId?.startsWith(ConfigManager.PREFIX_GROUP) == true
                 filter.startsWith("GROUP:") -> {
                     val gid = filter.removePrefix("GROUP:")
@@ -149,13 +136,7 @@ class MainViewModel : ViewModel() {
                 }
                 filter.startsWith("IME:") -> {
                     val targetIme = filter.removePrefix("IME:")
-                    val rule = app.assignedImeId
-                    if (rule == null) false
-                    else if (rule == targetIme) true
-                    else if (rule.startsWith(ConfigManager.PREFIX_GROUP)) {
-                        val gid = rule.removePrefix(ConfigManager.PREFIX_GROUP)
-                        groupMap[gid] == targetIme
-                    } else false
+                    (RulePolicy.resolve(app.assignedImeId, groupMap) { app.isImeApp } as? AppRule.Keyboard)?.id == targetIme
                 }
                 else -> true
             }
@@ -178,13 +159,13 @@ class MainViewModel : ViewModel() {
         _hideNoLauncher.value = ConfigManager.isHideNoLauncher(context)
         _aggressiveRecheck.value = ConfigManager.isAggressiveRecheck(context)
         _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(context)
-        _isModuleActive.value = ConfigManager.isModuleActive(context)
+        _moduleStatus.value = ConfigManager.moduleStatus(context)
 
         val appContext = context.applicationContext ?: context
         if (frameworkObserver == null) {
             frameworkObserver = viewModelScope.launch {
                 ConfigManager.frameworkConnectedFlow.collect {
-                    _isModuleActive.value = ConfigManager.isModuleActive(appContext)
+                    _moduleStatus.value = ConfigManager.moduleStatus(appContext)
                 }
             }
         }
@@ -193,7 +174,7 @@ class MainViewModel : ViewModel() {
     }
 
     fun checkModuleStatus(context: Context) {
-        _isModuleActive.value = ConfigManager.isModuleActive(context)
+        _moduleStatus.value = ConfigManager.moduleStatus(context)
     }
 
     fun loadData(context: Context) {
@@ -210,14 +191,9 @@ class MainViewModel : ViewModel() {
                 _imes.value = imes
                 _groups.value = ConfigManager.getGroups(appContext)
                 _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(appContext)
-                _isModuleActive.value = ConfigManager.isModuleActive(appContext)
+                _moduleStatus.value = ConfigManager.moduleStatus(appContext)
                 ConfigManager.setKnownImePackages(appContext, imePackages, syncNow = false)
-                val configuredDefault = ConfigManager.getDefaultIme(appContext)
-                if (configuredDefault.isNotEmpty() && imes.none { it.id == configuredDefault }) {
-                    setDefaultIme(appContext, "")
-                } else {
-                    ConfigManager.notifyHook(appContext)
-                }
+                ConfigManager.notifyHook(appContext)
                 installedApps = apps
                 refreshAppRules(appContext)
             } catch (e: CancellationException) {
@@ -251,9 +227,10 @@ class MainViewModel : ViewModel() {
         ConfigManager.setAggressiveRecheck(context, enabled)
     }
 
-    fun setHideLauncherIcon(context: Context, hide: Boolean) {
-        _hideLauncherIcon.value = hide
+    fun setHideLauncherIcon(context: Context, hide: Boolean): Boolean {
         ConfigManager.setHideLauncherIcon(context, hide)
+        _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(context)
+        return _hideLauncherIcon.value == hide
     }
 
     fun setSelectedFilter(filter: String) {
@@ -297,11 +274,10 @@ class MainViewModel : ViewModel() {
 
     private fun refreshAppRules(context: Context) {
         val rules = ConfigManager.getAppRules(context)
-        val groupMap = _groups.value.associate { it.id to it.targetImeId }
         val (configured, others) = installedApps.map { app ->
             val rule = rules[app.packageName]
             if (rule == null) app else app.copy(assignedImeId = rule)
-        }.partition { isEffectiveCustomRule(it.assignedImeId, groupMap) }
+        }.partition { it.assignedImeId != null }
         _allApps.value = configured + others
         validateSelectedFilter()
     }

@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
                 val hideNoLauncher by viewModel.hideNoLauncher.collectAsState()
                 val hideLauncherIcon by viewModel.hideLauncherIcon.collectAsState()
                 val aggressiveRecheck by viewModel.aggressiveRecheck.collectAsState()
-                val isModuleActive by viewModel.isModuleActive.collectAsState()
+                val moduleStatus by viewModel.moduleStatus.collectAsState()
                 val selectedFilter by viewModel.selectedFilter.collectAsState()
                 val usedImeFilters by viewModel.usedImeFilters.collectAsState()
                 val groupFilters by viewModel.groupFilters.collectAsState()
@@ -161,34 +161,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val defaultImeLabel = remember(defaultImeId, imes) {
-                    if (defaultImeId.isEmpty()) {
-                        val sysDefaultLabel = imes.firstOrNull { it.isDefault }?.label
-                        if (!sysDefaultLabel.isNullOrEmpty()) {
-                            "跟随系统当前默认 (当前: $sysDefaultLabel)"
-                        } else {
-                            "跟随系统当前默认"
-                        }
-                    } else {
-                        imes.firstOrNull { it.id == defaultImeId }?.label ?: defaultImeId
-                    }
+                val defaultImeLabel = when {
+                    defaultImeId.isEmpty() -> "切换前的输入法"
+                    else -> imes.firstOrNull { it.id == defaultImeId }?.label
+                        ?: if (isLoading || loadFailed) defaultImeId else "暂不可用 · $defaultImeId"
                 }
 
                 Scaffold(
                     topBar = {
                         TopAppBar(
                             title = {
-                                Column {
-                                    Text(
-                                        text = stringResource(R.string.app_name),
-                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    Text(
-                                        text = "Modern LSPosed API 102 · v${BuildConfig.VERSION_NAME}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+                                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
                             },
                             actions = {
                                 IconButton(onClick = { viewModel.loadData(context) }) {
@@ -342,7 +325,7 @@ class MainActivity : ComponentActivity() {
                                 // Top status & global switches
                                 item {
                                     TopStatusCard(
-                                        isModuleActive = isModuleActive,
+                                        moduleStatus = moduleStatus,
                                         globalEnabled = globalEnabled,
                                         onGlobalEnabledChange = { viewModel.setGlobalEnabled(context, it) },
                                         defaultImeLabel = defaultImeLabel,
@@ -352,6 +335,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
+                                item {
+                                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("应用规则", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        if (!isLoading && !loadFailed) Text("${apps.size} 个应用", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                                 // Search input field
                                 item {
                                     OutlinedTextField(
@@ -369,7 +358,7 @@ class MainActivity : ComponentActivity() {
                                                 IconButton(onClick = { viewModel.setSearchQuery("") }) {
                                                     Icon(
                                                         imageVector = Icons.Default.Clear,
-                                                        contentDescription = null
+                                                        contentDescription = "清除搜索"
                                                     )
                                                 }
                                             }
@@ -491,7 +480,7 @@ class MainActivity : ComponentActivity() {
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = "无匹配应用",
+                                                text = if (searchQuery.isNotBlank()) "没有找到“$searchQuery”" else if (selectedFilter == "CONFIGURED") "还没有为应用设置规则" else "当前筛选下没有应用",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -533,7 +522,7 @@ class MainActivity : ComponentActivity() {
                         // Default Fallback IME Selection Dialog
                         if (isPickingDefaultIme) {
                             ImeSelectDialog(
-                                title = stringResource(R.string.default_ime_title),
+                                title = "回退输入法",
                                 currentSelectedId = defaultImeId,
                                 allowDefaultOption = false,
                                 allowFollowSystemDefault = true,
@@ -587,11 +576,11 @@ class MainActivity : ComponentActivity() {
                                 confirmButton = {
                                     Button(
                                         onClick = {
-                                            viewModel.setHideLauncherIcon(context, nextState)
+                                            val changed = viewModel.setHideLauncherIcon(context, nextState)
                                             showHideIconConfirmDialog = false
                                             Toast.makeText(
                                                 context,
-                                                if (nextState) "已隐藏桌面图标，可通过 LSPosed 打开" else "已恢复桌面图标显示",
+                                                if (!changed) "桌面图标设置未生效，请重试" else if (nextState) "已隐藏桌面图标，可通过 LSPosed 打开" else "已恢复桌面图标显示",
                                                 Toast.LENGTH_LONG
                                             ).show()
                                         }

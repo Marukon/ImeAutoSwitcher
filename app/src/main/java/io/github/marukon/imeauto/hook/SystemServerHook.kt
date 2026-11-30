@@ -18,6 +18,9 @@ import android.view.inputmethod.EditorInfo
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import io.github.marukon.imeauto.data.ConfigManager
+import io.github.marukon.imeauto.data.AppRule
+import io.github.marukon.imeauto.data.RulePolicy
+import io.github.marukon.imeauto.data.RestoreSession
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -49,7 +52,9 @@ object SystemServerHook {
     private class UserSessionState {
         val lastFocusCheckTime = AtomicLong(0L)
         @Volatile var dynamicDefaultIme: String = ""
-        @Volatile var isCustomImeActive: Boolean = false
+        val session = RestoreSession()
+        var evaluation = 0L // Guarded by this user state
+        var lastRule: AppRule? = null
         @Volatile var lastProgrammaticTarget: String? = null
         @Volatile var userOverriddenInSession: Boolean = false
         @Volatile var activePackage: String? = null
@@ -57,11 +62,6 @@ object SystemServerHook {
         @Volatile var pendingVerificationTask: ScheduledFuture<*>? = null
     }
 
-    private sealed interface RuleResolution {
-        data class TargetCustom(val imeId: String) : RuleResolution
-        object KeepCurrent : RuleResolution
-        object Unmodified : RuleResolution
-    }
 
     private val isInitStarted = AtomicBoolean(false)
     private val stateLock = Any()
@@ -376,7 +376,7 @@ object SystemServerHook {
         }
 
         if (!isPackageChanged && state.lastEvaluatedPackage == packageName) {
-            if (!aggressiveRecheck || !state.isCustomImeActive) return
+            if (!aggressiveRecheck || !state.session.needsRestore) return
             val now = android.os.SystemClock.uptimeMillis()
             val last = state.lastFocusCheckTime.get()
             if (now - last <= 150 || !state.lastFocusCheckTime.compareAndSet(last, now)) return
@@ -391,13 +391,13 @@ object SystemServerHook {
         val normalizedNew = HookUtils.normalizeImeId(imeId) ?: imeId
         val normalizedProg = HookUtils.normalizeImeId(state.lastProgrammaticTarget)
 
-        if (state.isCustomImeActive) {
+        if (state.session.needsRestore) {
             if (normalizedNew != normalizedProg) {
                 state.userOverriddenInSession = true
                 state.pendingVerificationTask?.cancel(false)
                 HookUtils.log("Manual IME override detected in custom session (user=$userId): $imeId; pausing enforcement")
             }
-        } else if (configuredDefaultIme.isEmpty()) {
+        } else {
             if (state.dynamicDefaultIme != normalizedNew) {
                 HookUtils.log("External default IME updated (user=$userId): ${state.dynamicDefaultIme} -> $normalizedNew")
                 state.dynamicDefaultIme = normalizedNew
@@ -623,13 +623,7 @@ object SystemServerHook {
         }
     }
 
-    fun isValidImeId(id: String?): Boolean {
-        if (id.isNullOrEmpty()) return false
-        if (id == ConfigManager.RULE_KEEP_CURRENT) return false
-        if (id.startsWith(ConfigManager.PREFIX_GROUP)) return false
-        val slashIndex = id.indexOf('/')
-        return slashIndex > 0 && slashIndex < id.length - 1
-    }
+    fun isValidImeId(id: String?): Boolean = RulePolicy.isKeyboard(id)
 
     fun isImeInstalledAndEnabled(imeId: String, userId: Int): Boolean {
         if (!isValidImeId(imeId)) return false
@@ -877,42 +871,25 @@ object SystemServerHook {
     private fun applyRuleForPackage(packageName: String, userId: Int, triggerSource: String) {
         val state = stateFor(userId)
         synchronized(state) {
+            if (!isGlobalEnabled || currentUserId != userId || currentForegroundPackage != packageName) return
+            val rule = RulePolicy.resolve(appRules[packageName], groupsMap) { isImePackage(packageName) }
+            if (state.lastEvaluatedPackage != packageName || state.lastRule != rule) state.evaluation++
+            val generation = state.evaluation
             state.lastEvaluatedPackage = packageName
-            val resolution = resolveAppRule(packageName)
-
-            when (resolution) {
-                is RuleResolution.TargetCustom -> {
-                    if (state.userOverriddenInSession) {
-                        return
-                    }
-                    ensureDynamicDefaultCached(userId, state)
-
-                    val customIme = resolution.imeId
-                    val fallbackDefault = resolveFallbackDefaultIme(userId, state)
-                    val isDifferentFromDefault = customIme != fallbackDefault
-                    val switched = applyImeSwitch(customIme, "$triggerSource:$packageName", userId)
-                    state.isCustomImeActive = switched && isDifferentFromDefault
-                }
-                is RuleResolution.KeepCurrent -> {
-                    // Preserve current IME and session state untouched
-                }
-                is RuleResolution.Unmodified -> {
-                    if (state.isCustomImeActive) {
-                        val restoreTarget = resolveFallbackDefaultIme(userId, state)
-                        if (isValidImeId(restoreTarget)) {
-                            HookUtils.log("Exited custom app -> restoring default IME [$restoreTarget] (user=$userId, next=$packageName)")
-                            applyImeSwitch(restoreTarget, "RestoreAfter:$packageName", userId)
-                        }
-                        state.isCustomImeActive = false
-                        state.userOverriddenInSession = false
-                    }
-                }
+            state.lastRule = rule
+            if (rule is AppRule.Keyboard && state.userOverriddenInSession) return
+            state.session.apply(
+                rule,
+                fallback = { resolveFallbackDefaultIme(userId, state) },
+                sameIme = { a, b -> HookUtils.normalizeImeId(a) == HookUtils.normalizeImeId(b) }
+            ) { target ->
+                applyImeSwitch(target, "$triggerSource:$packageName", userId, packageName, generation)
             }
         }
     }
 
     private fun ensureDynamicDefaultCached(userId: Int, state: UserSessionState) {
-        if (configuredDefaultIme.isNotEmpty() || state.dynamicDefaultIme.isNotEmpty()) return
+        if (state.dynamicDefaultIme.isNotEmpty()) return
         val ctx = systemContext ?: HookUtils.getSystemContext() ?: return
         val currentIme = ImmsBridge.getSelectedImeInImms(userId)
             ?: HookUtils.getSecureStringForUser(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, userId)
@@ -922,42 +899,12 @@ object SystemServerHook {
     }
 
     private fun resolveFallbackDefaultIme(userId: Int, state: UserSessionState): String {
-        if (configuredDefaultIme.isNotEmpty() && isValidImeId(configuredDefaultIme)) {
-            return configuredDefaultIme
-        }
         ensureDynamicDefaultCached(userId, state)
+        val configured = configuredDefaultIme
+        if (isImeInstalledAndEnabled(configured, userId)) return configured
         return state.dynamicDefaultIme
     }
 
-    private fun resolveAppRule(pkg: String?): RuleResolution {
-        if (pkg.isNullOrEmpty()) return RuleResolution.Unmodified
-        val mapped = appRules[pkg]
-        if (!mapped.isNullOrEmpty()) {
-            if (mapped == ConfigManager.RULE_KEEP_CURRENT) {
-                return RuleResolution.KeepCurrent
-            }
-            if (mapped.startsWith(ConfigManager.PREFIX_GROUP)) {
-                val groupId = mapped.removePrefix(ConfigManager.PREFIX_GROUP)
-                val groupIme = groupsMap[groupId]
-                if (groupIme == ConfigManager.RULE_KEEP_CURRENT) {
-                    return RuleResolution.KeepCurrent
-                }
-                if (!groupIme.isNullOrEmpty() && isValidImeId(groupIme)) {
-                    return RuleResolution.TargetCustom(groupIme)
-                }
-                return RuleResolution.Unmodified
-            }
-            if (isValidImeId(mapped)) {
-                return RuleResolution.TargetCustom(mapped)
-            }
-            return RuleResolution.Unmodified
-        }
-
-        if (isImePackage(pkg)) {
-            return RuleResolution.KeepCurrent
-        }
-        return RuleResolution.Unmodified
-    }
 
     private fun isImePackage(pkg: String): Boolean {
         if (knownImePackages.contains(pkg)) return true
@@ -978,7 +925,7 @@ object SystemServerHook {
         }
     }
 
-    private fun applyImeSwitch(targetIme: String, triggerPkg: String, targetUser: Int): Boolean {
+    private fun applyImeSwitch(targetIme: String, triggerPkg: String, targetUser: Int, packageName: String, generation: Long): Boolean {
         val normalizedTarget = HookUtils.normalizeImeId(targetIme) ?: targetIme
         if (!isValidImeId(normalizedTarget)) {
             HookUtils.log("Refusing invalid IME ID: '$targetIme' for [$triggerPkg]")
@@ -991,12 +938,12 @@ object SystemServerHook {
 
         val ctx = systemContext ?: HookUtils.getSystemContext()?.also { systemContext = it } ?: return false
         val state = stateFor(targetUser)
-        state.lastProgrammaticTarget = normalizedTarget
 
         val switchResult = ImmsBridge.switchSynchronously(ctx, normalizedTarget, targetUser)
         when (switchResult) {
             ImmsBridge.SwitchResult.NOT_ENABLED -> return false
             ImmsBridge.SwitchResult.ALREADY_ACTIVE -> {
+                state.lastProgrammaticTarget = normalizedTarget
                 switchExecutor.execute {
                     ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
                 }
@@ -1015,28 +962,32 @@ object SystemServerHook {
                     targetUser
                 )
                 if (HookUtils.normalizeImeId(currentIme) == normalizedTarget) {
+                    state.lastProgrammaticTarget = normalizedTarget
                     switchExecutor.execute {
                         ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
                     }
                     return true
                 }
                 HookUtils.log("Switching IME via Settings.Secure fallback for [$triggerPkg] (user=$targetUser): $currentIme -> $normalizedTarget")
-                HookUtils.putSecureStringForUser(
-                    ctx.contentResolver,
-                    Settings.Secure.DEFAULT_INPUT_METHOD,
-                    normalizedTarget,
-                    targetUser
+                val written = HookUtils.putSecureStringForUser(
+                    ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, normalizedTarget, targetUser
                 )
+                if (!written) return false
                 switchExecutor.execute {
                     ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
                 }
             }
         }
 
+        state.lastProgrammaticTarget = normalizedTarget
         if (aggressiveRecheck) {
             state.pendingVerificationTask?.cancel(false)
             state.pendingVerificationTask = switchExecutor.schedule({
-                verifyAndEnforceIme(normalizedTarget, "DelayedVerification", targetUser)
+                synchronized(state) {
+                    if (state.evaluation == generation && currentForegroundPackage == packageName && currentUserId == targetUser) {
+                        verifyAndEnforceIme(normalizedTarget, "DelayedVerification", targetUser)
+                    }
+                }
             }, 250, TimeUnit.MILLISECONDS)
         }
         return true

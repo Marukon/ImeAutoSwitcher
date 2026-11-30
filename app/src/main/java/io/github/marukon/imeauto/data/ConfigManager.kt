@@ -64,28 +64,21 @@ object ConfigManager {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    fun isModuleActive(context: Context? = null): Boolean {
-        if (isSelfHooked()) {
-            return true
-        }
+    enum class ModuleStatus { SYSTEM_LOADED, FRAMEWORK_ONLY, NOT_DETECTED }
 
-        if (isFrameworkServiceConnected) {
-            return true
-        }
-
+    fun moduleStatus(context: Context? = null): ModuleStatus {
         if (context != null) {
-            try {
-                val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
-                val flag = Settings.Global.getString(context.contentResolver, ACTIVE_FLAG_KEY)
-                if (bootCount >= 0 && flag == "boot:$bootCount") {
-                    return true
-                }
-            } catch (t: Throwable) {
-                // Ignore
-            }
+            val loaded = runCatching {
+                val resolver = context.contentResolver
+                val boot = Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT, -1)
+                boot >= 0 && Settings.Global.getString(resolver, ACTIVE_FLAG_KEY) == "boot:$boot"
+            }.getOrDefault(false)
+            if (loaded) return ModuleStatus.SYSTEM_LOADED
         }
-        return false
+        return if (isSelfHooked() || isFrameworkServiceConnected) ModuleStatus.FRAMEWORK_ONLY else ModuleStatus.NOT_DETECTED
     }
+
+    fun isModuleActive(context: Context? = null): Boolean = moduleStatus(context) != ModuleStatus.NOT_DETECTED
 
     fun isSelfHooked(): Boolean {
         return selfHookFallback

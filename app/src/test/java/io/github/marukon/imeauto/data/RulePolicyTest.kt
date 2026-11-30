@@ -1,0 +1,58 @@
+package io.github.marukon.imeauto.data
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class RulePolicyTest {
+    private val home = "board/.Home"
+    private val work = "board/.Work"
+    private val groups = mapOf("work" to work, "keep" to ConfigManager.RULE_KEEP_CURRENT)
+    private val session = RestoreSession()
+    private val attempts = mutableListOf<String>()
+
+    private fun enter(rule: AppRule, success: Boolean = true) {
+        session.apply(rule, { home }, { a, b -> a == b }) { attempts += it; success }
+    }
+
+    @Test fun defaultDependsOnTheAppType() {
+        assertEquals(AppRule.Default, RulePolicy.resolve(null, groups) { false })
+        assertEquals(AppRule.Keep, RulePolicy.resolve(null, groups) { true })
+    }
+
+    @Test fun explicitTargetsTakePriorityOverAppType() {
+        for (isIme in listOf(false, true)) {
+            assertEquals(AppRule.Keep, RulePolicy.resolve(ConfigManager.RULE_KEEP_CURRENT, groups) { isIme })
+            assertEquals(AppRule.Keyboard(work), RulePolicy.resolve(work, groups) { isIme })
+            assertEquals(AppRule.Keyboard(work), RulePolicy.resolve("group:work", groups) { isIme })
+            assertEquals(AppRule.Keep, RulePolicy.resolve("group:keep", groups) { isIme })
+            assertEquals(AppRule.Default, RulePolicy.resolve("group:missing", groups) { isIme })
+        }
+    }
+
+    @Test fun ordinaryAppsDoNotForceTheDefaultOutsideACustomSession() {
+        enter(AppRule.Default)
+        enter(AppRule.Keyboard(home))
+        enter(AppRule.Default)
+        assertEquals(listOf(home), attempts)
+    }
+
+    @Test fun keepCurrentDefersRestoreUntilAnOrdinaryApp() {
+        enter(AppRule.Keyboard(work)); enter(AppRule.Keep); enter(AppRule.Default); enter(AppRule.Default)
+        assertEquals(listOf(work, home), attempts)
+        assertFalse(session.needsRestore)
+    }
+
+    @Test fun failedReplacementAndFailedRestorePreserveTheObligation() {
+        enter(AppRule.Keyboard(work)); enter(AppRule.Keyboard("gone/.Ime"), false)
+        enter(AppRule.Default, false)
+        assertTrue(session.needsRestore)
+        enter(AppRule.Default)
+        assertEquals(listOf(work, "gone/.Ime", home, home), attempts)
+        assertFalse(session.needsRestore)
+    }
+
+    @Test fun failedFirstSwitchDoesNotCreateAnObligation() {
+        enter(AppRule.Keyboard(work), false); enter(AppRule.Default)
+        assertEquals(listOf(work), attempts)
+    }
+}

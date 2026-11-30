@@ -56,6 +56,7 @@ fun GroupManagerDialog(
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingGroup by remember { mutableStateOf<ImeGroup?>(null) }
+    var deletingGroup by remember { mutableStateOf<ImeGroup?>(null) }
     var groupToPickImeFor by remember { mutableStateOf<ImeGroup?>(null) }
 
     AlertDialog(
@@ -152,7 +153,7 @@ fun GroupManagerDialog(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    IconButton(onClick = { onDeleteGroup(group.id) }) {
+                                    IconButton(onClick = { deletingGroup = group }) {
                                         Icon(
                                             imageVector = Icons.Default.Delete,
                                             contentDescription = "删除",
@@ -254,6 +255,16 @@ fun GroupManagerDialog(
         )
     }
 
+    deletingGroup?.let { group ->
+        AlertDialog(
+            onDismissRequest = { deletingGroup = null },
+            title = { Text("删除“${group.name}”？") },
+            text = { Text("组内应用将恢复各自的默认规则。") },
+            confirmButton = { TextButton(onClick = { onDeleteGroup(group.id); deletingGroup = null }) { Text("删除分组") } },
+            dismissButton = { TextButton(onClick = { deletingGroup = null }) { Text("取消") } }
+        )
+    }
+
     // Sub-dialog: Rename group
     editingGroup?.let { group ->
         var rename by remember { mutableStateOf(group.name) }
@@ -296,6 +307,7 @@ fun GroupManagerDialog(
             title = "为 [${group.name}] 选择批量目标输入法",
             currentSelectedId = group.targetImeId,
             allowDefaultOption = false,
+            allowKeepCurrent = true,
             imes = allImes,
             onSelectIme = { newImeId ->
                 onUpdateGroup(group.copy(targetImeId = newImeId ?: ConfigManager.RULE_KEEP_CURRENT))

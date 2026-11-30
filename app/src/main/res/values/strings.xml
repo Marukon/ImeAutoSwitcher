@@ -14,10 +14,10 @@
     <string name="hide_no_launcher_title">隐藏无桌面图标应用</string>
 
     <!-- Filter Strings -->
-    <string name="tab_all">全部</string>
+    <string name="tab_all">常规应用</string>
     <string name="tab_user">用户应用</string>
     <string name="tab_system">系统应用</string>
-    <string name="tab_configured">已自定义</string>
+    <string name="tab_configured">已设规则</string>
     <string name="search_hint">搜索应用名称或包名…</string>
 
     <!-- Dialog Strings -->

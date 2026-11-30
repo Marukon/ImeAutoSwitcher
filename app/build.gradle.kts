@@ -91,6 +91,7 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
     // LSPosed Modern API 102
     compileOnly(libs.libxposed.api)
     implementation(libs.libxposed.service)
