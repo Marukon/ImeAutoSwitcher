@@ -84,7 +84,7 @@ fun GroupManagerDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "将多个应用加入同一分组，修改分组输入法即可批量自动切换全部关联应用。",
+                    text = "点选分组可更换整组应用的输入法。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -107,7 +107,7 @@ fun GroupManagerDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(280.dp),
+                            .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(groups, key = { it.id }) { group ->
@@ -145,7 +145,7 @@ fun GroupManagerDialog(
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
                                         )
                                         Text(
-                                            text = "输入法：$targetImeLabel",
+                                            text = targetImeLabel,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.primary
                                         )
