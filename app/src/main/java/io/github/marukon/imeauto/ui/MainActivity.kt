@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                 val hideNoLauncher by viewModel.hideNoLauncher.collectAsState()
                 val hideLauncherIcon by viewModel.hideLauncherIcon.collectAsState()
                 val aggressiveRecheck by viewModel.aggressiveRecheck.collectAsState()
+                val clipboardSync by viewModel.clipboardSync.collectAsState()
                 val moduleStatus by viewModel.moduleStatus.collectAsState()
                 val selectedFilter by viewModel.selectedFilter.collectAsState()
                 val usedImeFilters by viewModel.usedImeFilters.collectAsState()
@@ -223,6 +224,21 @@ class MainActivity : ComponentActivity() {
                                                 val next = !hideNoLauncher
                                                 viewModel.setHideNoLauncher(context, next)
                                             }
+                                        )
+
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text("同步剪贴板")
+                                                    Text(
+                                                        if (clipboardSync) "已开启 · 切换后通知当前键盘" else "已关闭 · 使用系统剪贴板通知",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            trailingIcon = { Checkbox(checked = clipboardSync, onCheckedChange = null) },
+                                            onClick = { viewModel.setClipboardSync(context, !clipboardSync) }
                                         )
 
                                         // 3. Aggressive recheck

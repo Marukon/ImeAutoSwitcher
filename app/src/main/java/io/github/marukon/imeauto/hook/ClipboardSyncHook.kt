@@ -50,7 +50,20 @@ object ClipboardSyncHook {
     private var listenerUidField: Field? = null
 
     private val clipGenCounter = AtomicLong(0L)
-    private val clipStatesByUser = ConcurrentHashMap<Int, ClipState>()
+    @Volatile private var session: ConcurrentHashMap<Int, ClipState>? = null
+
+    @Synchronized
+    fun setEnabled(enabled: Boolean) {
+        if (enabled != (session != null)) session = if (enabled) ConcurrentHashMap() else null
+    }
+
+    fun enqueue(executor: java.util.concurrent.Executor, ime: String, user: Int) {
+        val states = session ?: return
+        if (!states.containsKey(user)) return
+        executor.execute {
+            if (session === states) notifyMissedClipForIme(ime, user, states)
+        }
+    }
 
     @Volatile
     private var isHooked = false
@@ -97,7 +110,7 @@ object ClipboardSyncHook {
                     .intercept { chain ->
                         val result = chain.proceed()
                         try {
-                            onPrimaryClipUpdated(chain.thisObject, chain.args)
+                            session?.let { onPrimaryClipUpdated(chain.thisObject, chain.args, it) }
                         } catch (t: Throwable) {
                             HookUtils.logE("Error tracking clipboard update", t)
                         }
@@ -156,7 +169,7 @@ object ClipboardSyncHook {
         clipboardLock = runCatching { lockField?.get(instance) }.getOrNull()
     }
 
-    private fun onPrimaryClipUpdated(serviceObj: Any?, args: List<Any?>) {
+    private fun onPrimaryClipUpdated(serviceObj: Any?, args: List<Any?>, clipStatesByUser: ConcurrentHashMap<Int, ClipState>) {
         if (clipboardServiceInstance == null && serviceObj != null) {
             clipboardServiceInstance = serviceObj
             resolveLock(serviceObj)
@@ -202,7 +215,7 @@ object ClipboardSyncHook {
      * if a clipboard item was copied while another IME was active.
      * Must NOT be called while holding ImfLock.
      */
-    fun notifyMissedClipForIme(targetImeId: String, userId: Int) {
+    private fun notifyMissedClipForIme(targetImeId: String, userId: Int, clipStatesByUser: ConcurrentHashMap<Int, ClipState>) {
         val slash = targetImeId.indexOf('/')
         if (slash <= 0) return
         val targetPkg = targetImeId.substring(0, slash)
@@ -223,6 +236,7 @@ object ClipboardSyncHook {
         val primaryClipField = clipboardPrimaryClipField ?: return
 
         synchronized(lock) {
+            if (session !== clipStatesByUser) return
             // Re-check latest state inside lock
             val latestState = clipStatesByUser[userId] ?: return
             if (!latestState.hasClip || latestState.notifiedPackages.contains(targetPkg)) {

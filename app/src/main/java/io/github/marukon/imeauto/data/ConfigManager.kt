@@ -32,6 +32,7 @@ object ConfigManager {
     const val KEY_DEFAULT_IME = "default_ime"
     const val KEY_HIDE_NO_LAUNCHER = "hide_no_launcher"
     const val KEY_AGGRESSIVE_RECHECK = "aggressive_recheck"
+    const val KEY_CLIPBOARD_SYNC = "clipboard_sync"
     const val KEY_HIDE_LAUNCHER_ICON = "hide_launcher_icon"
     const val KEY_APP_RULES = "app_rules"
     const val KEY_GROUPS = "groups"
@@ -116,6 +117,14 @@ object ConfigManager {
 
     fun setAggressiveRecheck(context: Context, recheck: Boolean) = synchronized(configLock) {
         getPrefs(context).edit().putBoolean(KEY_AGGRESSIVE_RECHECK, recheck).apply()
+        notifyHook(context)
+    }
+    fun isClipboardSync(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_CLIPBOARD_SYNC, false)
+    }
+
+    fun setClipboardSync(context: Context, clipboardSync: Boolean) = synchronized(configLock) {
+        getPrefs(context).edit().putBoolean(KEY_CLIPBOARD_SYNC, clipboardSync).apply()
         notifyHook(context)
     }
 
@@ -224,12 +233,14 @@ object ConfigManager {
 
     fun setKnownImePackages(context: Context, packages: Set<String>, syncNow: Boolean = true) = synchronized(configLock) {
         val current = getKnownImePackages(context).toSet()
-        if (current != packages) {
+        val changed = current != packages
+        if (changed) {
             getPrefs(context).edit().putStringSet(KEY_KNOWN_IME_PACKAGES, packages.toSet()).apply()
             if (syncNow) {
                 notifyHook(context)
             }
         }
+        changed
     }
 
     fun buildFullConfigJson(context: Context): String {
@@ -241,6 +252,7 @@ object ConfigManager {
             KEY_GLOBAL_ENABLED to isGlobalEnabled(context).toString(),
             KEY_DEFAULT_IME to getDefaultIme(context),
             KEY_AGGRESSIVE_RECHECK to isAggressiveRecheck(context).toString(),
+            KEY_CLIPBOARD_SYNC to isClipboardSync(context).toString(),
             KEY_APP_RULES to (getPrefs(context).getString(KEY_APP_RULES, "{}") ?: "{}"),
             KEY_GROUPS to groupsJson,
             KEY_KNOWN_IME_PACKAGES to knownImeJson
@@ -253,7 +265,7 @@ object ConfigManager {
     }
 
     private val backupKeys = setOf(
-        KEY_GLOBAL_ENABLED, KEY_DEFAULT_IME, KEY_AGGRESSIVE_RECHECK,
+        KEY_GLOBAL_ENABLED, KEY_DEFAULT_IME, KEY_AGGRESSIVE_RECHECK, KEY_CLIPBOARD_SYNC,
         KEY_APP_RULES, KEY_GROUPS, KEY_KNOWN_IME_PACKAGES
     )
 
@@ -269,6 +281,7 @@ object ConfigManager {
             require(map.keys.any { it in backupKeys }) { "No recognized configuration fields" }
             val enabled = map[KEY_GLOBAL_ENABLED]?.let(::parseBackupBoolean) ?: true
             val recheck = map[KEY_AGGRESSIVE_RECHECK]?.let(::parseBackupBoolean) ?: false
+            val clipboardSync = map[KEY_CLIPBOARD_SYNC]?.let(::parseBackupBoolean) ?: false
             val groupsList = map[KEY_GROUPS]?.let { json.decodeFromString<List<ImeGroup>>(it) }.orEmpty()
             val rulesMap = map[KEY_APP_RULES]?.let { json.decodeFromString<Map<String, String>>(it) }.orEmpty()
             val knownPackages = map[KEY_KNOWN_IME_PACKAGES]?.let { json.decodeFromString<List<String>>(it).toSet() }
@@ -286,6 +299,7 @@ object ConfigManager {
             editor.putBoolean(KEY_GLOBAL_ENABLED, enabled)
             editor.putString(KEY_DEFAULT_IME, map[KEY_DEFAULT_IME] ?: "")
             editor.putBoolean(KEY_AGGRESSIVE_RECHECK, recheck)
+            editor.putBoolean(KEY_CLIPBOARD_SYNC, clipboardSync)
             editor.putString(KEY_APP_RULES, json.encodeToString(cleanedRules))
             editor.putString(KEY_GROUPS, json.encodeToString(groupsList))
 
@@ -306,6 +320,7 @@ object ConfigManager {
         val globalEnabled: Boolean
         val defaultIme: String
         val aggressiveRecheck: Boolean
+        val clipboardSync: Boolean
         val appRulesJson: String
         val groupsJson: String
 
@@ -314,6 +329,7 @@ object ConfigManager {
             globalEnabled = isGlobalEnabled(appContext)
             defaultIme = getDefaultIme(appContext)
             aggressiveRecheck = isAggressiveRecheck(appContext)
+            clipboardSync = isClipboardSync(appContext)
             appRulesJson = getPrefs(appContext).getString(KEY_APP_RULES, "{}") ?: "{}"
             groupsJson = json.encodeToString(getGroups(appContext))
 
@@ -375,6 +391,7 @@ object ConfigManager {
                         putExtra(KEY_GLOBAL_ENABLED, globalEnabled)
                         putExtra(KEY_DEFAULT_IME, defaultIme)
                         putExtra(KEY_AGGRESSIVE_RECHECK, aggressiveRecheck)
+                        putExtra(KEY_CLIPBOARD_SYNC, clipboardSync)
                         putExtra(KEY_APP_RULES, appRulesJson)
                         putExtra(KEY_GROUPS, groupsJson)
                         putExtra(SETTINGS_CONFIG_KEY, fullJson)

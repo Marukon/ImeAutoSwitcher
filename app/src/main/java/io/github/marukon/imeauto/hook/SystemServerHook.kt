@@ -391,10 +391,10 @@ object SystemServerHook {
         val normalizedNew = HookUtils.normalizeImeId(imeId) ?: imeId
         val normalizedProg = HookUtils.normalizeImeId(state.lastProgrammaticTarget)
 
+        if (normalizedNew != normalizedProg) state.pendingVerificationTask?.cancel(false)
         if (state.session.needsRestore) {
             if (normalizedNew != normalizedProg) {
                 state.userOverriddenInSession = true
-                state.pendingVerificationTask?.cancel(false)
                 HookUtils.log("Manual IME override detected in custom session (user=$userId): $imeId; pausing enforcement")
             }
         } else {
@@ -404,9 +404,7 @@ object SystemServerHook {
             }
         }
 
-        switchExecutor.execute {
-            ClipboardSyncHook.notifyMissedClipForIme(normalizedNew, userId)
-        }
+        ClipboardSyncHook.enqueue(switchExecutor, normalizedNew, userId)
     }
 
     private fun initSystemContext(context: Context) {
@@ -729,6 +727,7 @@ object SystemServerHook {
                 val ime = root.optString(ConfigManager.KEY_DEFAULT_IME, "")
                 configuredDefaultIme = if (isValidImeId(ime)) ime else ""
             }
+            ClipboardSyncHook.setEnabled(isGlobalEnabled && root.optBoolean(ConfigManager.KEY_CLIPBOARD_SYNC, false))
             if (root.has(ConfigManager.KEY_AGGRESSIVE_RECHECK)) {
                 aggressiveRecheck = root.optBoolean(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
             }
@@ -782,6 +781,7 @@ object SystemServerHook {
             isGlobalEnabled = bundle.getBoolean(ConfigManager.KEY_GLOBAL_ENABLED, true)
             val ime = bundle.getString(ConfigManager.KEY_DEFAULT_IME, "") ?: ""
             configuredDefaultIme = if (isValidImeId(ime)) ime else ""
+            ClipboardSyncHook.setEnabled(isGlobalEnabled && bundle.getBoolean(ConfigManager.KEY_CLIPBOARD_SYNC, false))
             aggressiveRecheck = bundle.getBoolean(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
             bundle.getString(ConfigManager.KEY_APP_RULES)?.takeIf { it.isNotEmpty() }?.let { raw ->
                 appRules = parseAppRulesObject(JSONObject(raw))
@@ -809,6 +809,7 @@ object SystemServerHook {
         isGlobalEnabled = intent.getBooleanExtra(ConfigManager.KEY_GLOBAL_ENABLED, true)
         val imeFromIntent = intent.getStringExtra(ConfigManager.KEY_DEFAULT_IME)
         configuredDefaultIme = if (isValidImeId(imeFromIntent)) imeFromIntent!! else ""
+        ClipboardSyncHook.setEnabled(isGlobalEnabled && intent.getBooleanExtra(ConfigManager.KEY_CLIPBOARD_SYNC, false))
         aggressiveRecheck = intent.getBooleanExtra(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
 
         intent.getStringExtra(ConfigManager.KEY_APP_RULES)?.takeIf { it.isNotEmpty() }?.let { rulesJson ->
@@ -944,16 +945,12 @@ object SystemServerHook {
             ImmsBridge.SwitchResult.NOT_ENABLED -> return false
             ImmsBridge.SwitchResult.ALREADY_ACTIVE -> {
                 state.lastProgrammaticTarget = normalizedTarget
-                switchExecutor.execute {
-                    ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
-                }
+                ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
                 return true
             }
             ImmsBridge.SwitchResult.SWITCHED -> {
                 HookUtils.log("Synchronously switched IME via IMMS for [$triggerPkg] (user=$targetUser) -> $normalizedTarget")
-                switchExecutor.execute {
-                    ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
-                }
+                ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
             }
             ImmsBridge.SwitchResult.UNAVAILABLE -> {
                 val currentIme = HookUtils.getSecureStringForUser(
@@ -963,9 +960,7 @@ object SystemServerHook {
                 )
                 if (HookUtils.normalizeImeId(currentIme) == normalizedTarget) {
                     state.lastProgrammaticTarget = normalizedTarget
-                    switchExecutor.execute {
-                        ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
-                    }
+                    ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
                     return true
                 }
                 HookUtils.log("Switching IME via Settings.Secure fallback for [$triggerPkg] (user=$targetUser): $currentIme -> $normalizedTarget")
@@ -973,9 +968,7 @@ object SystemServerHook {
                     ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, normalizedTarget, targetUser
                 )
                 if (!written) return false
-                switchExecutor.execute {
-                    ClipboardSyncHook.notifyMissedClipForIme(normalizedTarget, targetUser)
-                }
+                ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
             }
         }
 
@@ -1013,7 +1006,7 @@ object SystemServerHook {
                 )) return
                 else -> Unit
             }
-            switchExecutor.execute { ClipboardSyncHook.notifyMissedClipForIme(expectedIme, targetUser) }
+            ClipboardSyncHook.enqueue(switchExecutor, expectedIme, targetUser)
         }
     }
 }

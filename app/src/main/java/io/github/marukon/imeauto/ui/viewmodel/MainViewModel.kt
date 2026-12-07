@@ -36,6 +36,7 @@ class MainViewModel : ViewModel() {
 
     private var installedApps = emptyList<AppItem>()
     private var loadJob: Job? = null
+    private var initialSyncSent = false
     private var frameworkObserver: Job? = null
     private val _loadFailed = MutableStateFlow(false)
     val loadFailed: StateFlow<Boolean> = _loadFailed
@@ -57,6 +58,8 @@ class MainViewModel : ViewModel() {
 
     private val _aggressiveRecheck = MutableStateFlow(false)
     val aggressiveRecheck: StateFlow<Boolean> = _aggressiveRecheck
+    private val _clipboardSync = MutableStateFlow(false)
+    val clipboardSync: StateFlow<Boolean> = _clipboardSync
 
     private val _moduleStatus = MutableStateFlow(ConfigManager.ModuleStatus.NOT_DETECTED)
     val moduleStatus: StateFlow<ConfigManager.ModuleStatus> = _moduleStatus
@@ -158,6 +161,7 @@ class MainViewModel : ViewModel() {
         _defaultImeId.value = ConfigManager.getDefaultIme(context)
         _hideNoLauncher.value = ConfigManager.isHideNoLauncher(context)
         _aggressiveRecheck.value = ConfigManager.isAggressiveRecheck(context)
+        _clipboardSync.value = ConfigManager.isClipboardSync(context)
         _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(context)
         _moduleStatus.value = ConfigManager.moduleStatus(context)
 
@@ -192,8 +196,11 @@ class MainViewModel : ViewModel() {
                 _groups.value = ConfigManager.getGroups(appContext)
                 _hideLauncherIcon.value = ConfigManager.isLauncherIconHidden(appContext)
                 _moduleStatus.value = ConfigManager.moduleStatus(appContext)
-                ConfigManager.setKnownImePackages(appContext, imePackages, syncNow = false)
-                ConfigManager.notifyHook(appContext)
+                val packagesChanged = ConfigManager.setKnownImePackages(appContext, imePackages, syncNow = false)
+                if (!initialSyncSent || packagesChanged) {
+                    ConfigManager.notifyHook(appContext)
+                    initialSyncSent = true
+                }
                 installedApps = apps
                 refreshAppRules(appContext)
             } catch (e: CancellationException) {
@@ -225,6 +232,10 @@ class MainViewModel : ViewModel() {
     fun setAggressiveRecheck(context: Context, enabled: Boolean) {
         _aggressiveRecheck.value = enabled
         ConfigManager.setAggressiveRecheck(context, enabled)
+    }
+    fun setClipboardSync(context: Context, enabled: Boolean) {
+        _clipboardSync.value = enabled
+        ConfigManager.setClipboardSync(context, enabled)
     }
 
     fun setHideLauncherIcon(context: Context, hide: Boolean): Boolean {
