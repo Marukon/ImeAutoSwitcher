@@ -55,6 +55,7 @@ object SystemServerHook {
         val session = RestoreSession()
         var evaluation = 0L // Guarded by this user state
         var lastRule: AppRule? = null
+        var lastConfigGen = -1L
         @Volatile var lastProgrammaticTarget: String? = null
         @Volatile var userOverriddenInSession: Boolean = false
         @Volatile var activePackage: String? = null
@@ -88,6 +89,7 @@ object SystemServerHook {
     @Volatile private var isActiveFlagWritten = false
 
     // Configuration cache
+    private val configGeneration = AtomicLong(0L)
     @Volatile private var isGlobalEnabled = true
     @Volatile private var configuredDefaultIme = ""
     @Volatile private var aggressiveRecheck = false
@@ -375,11 +377,17 @@ object SystemServerHook {
             return
         }
 
-        if (!isPackageChanged && state.lastEvaluatedPackage == packageName) {
+        val curGen = configGeneration.get()
+        if (!isPackageChanged && state.lastEvaluatedPackage == packageName && state.lastConfigGen == curGen) {
             if (!aggressiveRecheck || !state.session.needsRestore) return
             val now = android.os.SystemClock.uptimeMillis()
             val last = state.lastFocusCheckTime.get()
             if (now - last <= 150 || !state.lastFocusCheckTime.compareAndSet(last, now)) return
+            val expected = HookUtils.normalizeImeId(state.lastProgrammaticTarget)
+            val current = HookUtils.normalizeImeId(ImmsBridge.getSelectedImeInImms(userId))
+            if (expected != null && current == expected) return
+            applyRuleForPackage(packageName, userId, triggerSource = "StartInputRecheck", forceReevaluate = true)
+            return
         }
 
         applyRuleForPackage(packageName, userId, triggerSource = "StartInput")
@@ -760,6 +768,7 @@ object SystemServerHook {
                 }
             }
             isConfigLoaded = true
+            configGeneration.incrementAndGet()
             HookUtils.log("Config applied from [$source]: ${appRules.size} rules, ${groupsMap.size} groups, configuredDefault='$configuredDefaultIme', aggressive=$aggressiveRecheck, enabled=$isGlobalEnabled")
             currentForegroundPackage?.let { handleForegroundAppChanged(it, userId = currentUserId, force = true) }
             true
@@ -790,6 +799,7 @@ object SystemServerHook {
                 parseGroupsJson(it)
             }
             isConfigLoaded = true
+            configGeneration.incrementAndGet()
         } catch (t: Throwable) {
             HookUtils.log("loadConfigFromProvider deferred: ${t.message}")
         }
@@ -823,6 +833,7 @@ object SystemServerHook {
             parseGroupsJson(it)
         }
 
+        configGeneration.incrementAndGet()
         currentForegroundPackage?.let { handleForegroundAppChanged(it, userId = currentUserId, force = true) }
     }
 
@@ -869,14 +880,30 @@ object SystemServerHook {
         }
     }
 
-    private fun applyRuleForPackage(packageName: String, userId: Int, triggerSource: String) {
+    private fun applyRuleForPackage(
+        packageName: String,
+        userId: Int,
+        triggerSource: String,
+        forceReevaluate: Boolean = false
+    ) {
         val state = stateFor(userId)
         synchronized(state) {
             if (!isGlobalEnabled || currentUserId != userId || currentForegroundPackage != packageName) return
+            val curGen = configGeneration.get()
             val rule = RulePolicy.resolve(appRules[packageName], groupsMap) { isImePackage(packageName) }
-            if (state.lastEvaluatedPackage != packageName || state.lastRule != rule) state.evaluation++
+            if (!forceReevaluate &&
+                state.lastEvaluatedPackage == packageName &&
+                state.lastConfigGen == curGen &&
+                state.lastRule == rule
+            ) {
+                return
+            }
+            if (state.lastEvaluatedPackage != packageName || state.lastRule != rule || state.lastConfigGen != curGen) {
+                state.evaluation++
+            }
             val generation = state.evaluation
             state.lastEvaluatedPackage = packageName
+            state.lastConfigGen = curGen
             state.lastRule = rule
             if (rule is AppRule.Keyboard && state.userOverriddenInSession) return
             state.session.apply(
@@ -939,12 +966,16 @@ object SystemServerHook {
 
         val ctx = systemContext ?: HookUtils.getSystemContext()?.also { systemContext = it } ?: return false
         val state = stateFor(targetUser)
+        val prevProgrammaticTarget = state.lastProgrammaticTarget
+        state.lastProgrammaticTarget = normalizedTarget
 
         val switchResult = ImmsBridge.switchSynchronously(ctx, normalizedTarget, targetUser)
         when (switchResult) {
-            ImmsBridge.SwitchResult.NOT_ENABLED -> return false
+            ImmsBridge.SwitchResult.NOT_ENABLED -> {
+                state.lastProgrammaticTarget = prevProgrammaticTarget
+                return false
+            }
             ImmsBridge.SwitchResult.ALREADY_ACTIVE -> {
-                state.lastProgrammaticTarget = normalizedTarget
                 ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
                 return true
             }
@@ -959,7 +990,6 @@ object SystemServerHook {
                     targetUser
                 )
                 if (HookUtils.normalizeImeId(currentIme) == normalizedTarget) {
-                    state.lastProgrammaticTarget = normalizedTarget
                     ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
                     return true
                 }
@@ -967,12 +997,14 @@ object SystemServerHook {
                 val written = HookUtils.putSecureStringForUser(
                     ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, normalizedTarget, targetUser
                 )
-                if (!written) return false
+                if (!written) {
+                    state.lastProgrammaticTarget = prevProgrammaticTarget
+                    return false
+                }
                 ClipboardSyncHook.enqueue(switchExecutor, normalizedTarget, targetUser)
             }
         }
 
-        state.lastProgrammaticTarget = normalizedTarget
         if (aggressiveRecheck) {
             state.pendingVerificationTask?.cancel(false)
             state.pendingVerificationTask = switchExecutor.schedule({

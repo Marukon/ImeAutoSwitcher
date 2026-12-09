@@ -2,10 +2,12 @@ package io.github.marukon.imeauto.hook
 
 import android.content.Context
 import android.os.Binder
+import android.os.SystemClock
 import android.provider.Settings
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Synchronized bridge into Android's InputMethodManagerService (IMMS).
@@ -36,6 +38,9 @@ object ImmsBridge {
     private var getSelectedImeIdMethod: Method? = null
 
     private val isProgrammaticSwitch = ThreadLocal.withInitial { false }
+    private val isInSettingsSync = ThreadLocal.withInitial { false }
+    private val recentProgrammaticByUser = ConcurrentHashMap<Int, ConcurrentHashMap<String, Long>>()
+    private const val ECHO_WINDOW_MS = 1500L
 
     @Volatile
     private var isHooked = false
@@ -77,6 +82,7 @@ object ImmsBridge {
             }
 
             hookExternalSetInputMethod(module, immsClass, onExternalSwitch)
+            hookUpdateInputMethodsFromSettings(module, immsClass)
             isHooked = true
         } catch (t: Throwable) {
             HookUtils.logE("Failed to install ImmsBridge hooks", t)
@@ -137,6 +143,38 @@ object ImmsBridge {
         return null
     }
 
+    private fun recordProgrammaticSwitch(userId: Int, normalizedImeId: String) {
+        val now = SystemClock.uptimeMillis()
+        val map = recentProgrammaticByUser.computeIfAbsent(userId) { ConcurrentHashMap() }
+        map.entries.removeIf { it.value < now }
+        map[normalizedImeId] = now + ECHO_WINDOW_MS
+    }
+
+    private fun isRecentProgrammaticSwitch(userId: Int, normalizedImeId: String): Boolean {
+        val map = recentProgrammaticByUser[userId] ?: return false
+        val expiry = map[normalizedImeId] ?: return false
+        return SystemClock.uptimeMillis() <= expiry
+    }
+
+    private fun hookUpdateInputMethodsFromSettings(module: XposedModule, immsClass: Class<*>) {
+        val methods = immsClass.declaredMethods.filter { it.name == "updateInputMethodsFromSettingsLocked" }
+        for (m in methods) {
+            module.hook(m)
+                .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                .intercept { chain ->
+                    isInSettingsSync.set(true)
+                    try {
+                        chain.proceed()
+                    } finally {
+                        isInSettingsSync.set(false)
+                    }
+                }
+        }
+        if (methods.isNotEmpty()) {
+            HookUtils.log("Hooked ${immsClass.simpleName}.updateInputMethodsFromSettingsLocked (${methods.size}) for echo suppression")
+        }
+    }
+
     private fun hookExternalSetInputMethod(
         module: XposedModule,
         immsClass: Class<*>,
@@ -153,18 +191,29 @@ object ImmsBridge {
         module.hook(targetMethod)
             .setPriority(XposedInterface.PRIORITY_DEFAULT)
             .intercept { chain ->
+                val args = chain.args
+                val imeId = args.getOrNull(0) as? String
+                val deviceId = if (args.size >= 4) (args[2] as? Int ?: 0) else 0
+                val userId = if (args.size >= 3) {
+                    (args.lastOrNull() as? Int) ?: HookUtils.getCurrentUserId()
+                } else {
+                    HookUtils.getCurrentUserId()
+                }
+                val isProg = isProgrammaticSwitch.get() == true
+                val prevSelected = if (!isProg && !imeId.isNullOrEmpty() && deviceId == 0) {
+                    HookUtils.normalizeImeId(getSelectedImeInImms(userId))
+                } else {
+                    null
+                }
+
                 val result = chain.proceed()
-                if (isProgrammaticSwitch.get() != true) {
+                if (!isProg && !imeId.isNullOrEmpty() && deviceId == 0) {
                     try {
-                        val args = chain.args
-                        val imeId = args.getOrNull(0) as? String
-                        val deviceId = if (args.size >= 4) (args[2] as? Int ?: 0) else 0
-                        if (!imeId.isNullOrEmpty() && deviceId == 0) {
-                            val userId = if (args.size >= 3) {
-                                (args.lastOrNull() as? Int) ?: HookUtils.getCurrentUserId()
-                            } else {
-                                HookUtils.getCurrentUserId()
-                            }
+                        val normalizedNew = HookUtils.normalizeImeId(imeId) ?: imeId
+                        val isSameIme = prevSelected != null && prevSelected == normalizedNew
+                        val isSettingsEcho = isInSettingsSync.get() == true &&
+                            (isSameIme || isRecentProgrammaticSwitch(userId, normalizedNew))
+                        if (!isSameIme && !isSettingsEcho) {
                             onExternalSwitch(imeId, userId)
                         }
                     } catch (t: Throwable) {
@@ -217,6 +266,7 @@ object ImmsBridge {
                 }
 
                 isProgrammaticSwitch.set(true)
+                recordProgrammaticSwitch(userId, normalizedTarget)
                 try {
                     val switchMethod = switchToMethod3
                     if (switchMethod != null) {
