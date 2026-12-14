@@ -55,4 +55,30 @@ class RulePolicyTest {
         enter(AppRule.Keyboard(work), false); enter(AppRule.Default)
         assertEquals(listOf(work), attempts)
     }
+
+    @Test fun fixedFallbackRestoresDriftedSystemImeInOrdinaryApps() {
+        var active = "board/.Other"
+        session.apply(
+            AppRule.Default,
+            fallback = { home },
+            sameIme = { a, b -> a == b },
+            fixedFallback = true,
+            currentIme = { active }
+        ) { target ->
+            attempts += target
+            active = target
+            true
+        }
+        session.apply(
+            AppRule.Default,
+            fallback = { home },
+            sameIme = { a, b -> a == b },
+            fixedFallback = true,
+            currentIme = { active }
+        ) { target ->
+            attempts += target
+            true
+        }
+        assertEquals(listOf(home), attempts)
+    }
 }

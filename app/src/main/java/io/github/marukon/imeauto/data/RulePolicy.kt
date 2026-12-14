@@ -29,16 +29,31 @@ internal class RestoreSession {
     @Volatile var needsRestore = false
         private set
 
-    fun apply(rule: AppRule, fallback: () -> String, sameIme: (String, String) -> Boolean, switch: (String) -> Boolean) {
+    fun apply(
+        rule: AppRule,
+        fallback: () -> String,
+        sameIme: (String, String) -> Boolean,
+        fixedFallback: Boolean = false,
+        currentIme: () -> String? = { null },
+        switch: (String) -> Boolean
+    ) {
         when (rule) {
             AppRule.Keep -> Unit
             is AppRule.Keyboard -> {
                 val previous = fallback()
                 if (switch(rule.id)) needsRestore = !sameIme(rule.id, previous)
             }
-            AppRule.Default -> if (needsRestore) {
-                val target = fallback()
-                if (RulePolicy.isKeyboard(target) && switch(target)) needsRestore = false
+            AppRule.Default -> {
+                if (needsRestore) {
+                    val target = fallback()
+                    if (RulePolicy.isKeyboard(target) && switch(target)) needsRestore = false
+                } else if (fixedFallback) {
+                    val target = fallback()
+                    val active = currentIme()
+                    if (RulePolicy.isKeyboard(target) && (active == null || !sameIme(target, active))) {
+                        switch(target)
+                    }
+                }
             }
         }
     }

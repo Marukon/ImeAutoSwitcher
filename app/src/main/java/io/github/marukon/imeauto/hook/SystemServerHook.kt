@@ -399,17 +399,17 @@ object SystemServerHook {
         val normalizedNew = HookUtils.normalizeImeId(imeId) ?: imeId
         val normalizedProg = HookUtils.normalizeImeId(state.lastProgrammaticTarget)
 
-        if (normalizedNew != normalizedProg) state.pendingVerificationTask?.cancel(false)
-        if (state.session.needsRestore) {
-            if (normalizedNew != normalizedProg) {
+        if (normalizedNew != normalizedProg) {
+            state.pendingVerificationTask?.cancel(false)
+            val curRule = state.lastRule
+            if (state.session.needsRestore || (curRule is AppRule.Default && hasFixedFallback(userId))) {
                 state.userOverriddenInSession = true
-                HookUtils.log("Manual IME override detected in custom session (user=$userId): $imeId; pausing enforcement")
+                HookUtils.log("Manual IME override detected (user=$userId, rule=$curRule): $imeId; pausing enforcement for current app")
             }
-        } else {
-            if (state.dynamicDefaultIme != normalizedNew) {
-                HookUtils.log("External default IME updated (user=$userId): ${state.dynamicDefaultIme} -> $normalizedNew")
-                state.dynamicDefaultIme = normalizedNew
-            }
+        }
+        if (!state.session.needsRestore && state.dynamicDefaultIme != normalizedNew) {
+            HookUtils.log("External default IME updated (user=$userId): ${state.dynamicDefaultIme} -> $normalizedNew")
+            state.dynamicDefaultIme = normalizedNew
         }
 
         ClipboardSyncHook.enqueue(switchExecutor, normalizedNew, userId)
@@ -902,18 +902,39 @@ object SystemServerHook {
                 state.evaluation++
             }
             val generation = state.evaluation
+            val configChanged = state.lastConfigGen != curGen
             state.lastEvaluatedPackage = packageName
             state.lastConfigGen = curGen
             state.lastRule = rule
-            if (rule is AppRule.Keyboard && state.userOverriddenInSession) return
+            if (configChanged) {
+                state.userOverriddenInSession = false
+            }
+            val fixedFallback = hasFixedFallback(userId)
+            if (state.userOverriddenInSession &&
+                (rule is AppRule.Keyboard || (rule is AppRule.Default && fixedFallback && !state.session.needsRestore))
+            ) {
+                return
+            }
             state.session.apply(
                 rule,
                 fallback = { resolveFallbackDefaultIme(userId, state, entering = rule is AppRule.Keyboard && !state.session.needsRestore) },
-                sameIme = { a, b -> HookUtils.normalizeImeId(a) == HookUtils.normalizeImeId(b) }
+                sameIme = { a, b -> HookUtils.normalizeImeId(a) == HookUtils.normalizeImeId(b) },
+                fixedFallback = fixedFallback,
+                currentIme = {
+                    ImmsBridge.getSelectedImeInImms(userId)
+                        ?: systemContext?.contentResolver?.let {
+                            HookUtils.getSecureStringForUser(it, Settings.Secure.DEFAULT_INPUT_METHOD, userId)
+                        }
+                }
             ) { target ->
                 applyImeSwitch(target, "$triggerSource:$packageName", userId, packageName, generation)
             }
         }
+    }
+
+    private fun hasFixedFallback(userId: Int): Boolean {
+        val configured = configuredDefaultIme
+        return configured.isNotEmpty() && isImeInstalledAndEnabled(configured, userId)
     }
 
     private fun captureCurrentIme(userId: Int, state: UserSessionState) {
