@@ -42,21 +42,54 @@ jobs:
       - name: Setup Keystore from Secret
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64}"
-          echo "${KEYSTORE_BASE64}" | base64 -d > app/ci-keystore.jks
-          test -s app/ci-keystore.jks
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD_SECRET" && -n "$KEY_ALIAS_SECRET" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/ci-keystore.jks
+            test -s app/ci-keystore.jks
+            store_password="$KEYSTORE_PASSWORD_SECRET"
+            key_alias="$KEY_ALIAS_SECRET"
+            key_password="${KEY_PASSWORD_SECRET:-$store_password}"
+          else
+            echo "Signing secrets are incomplete; generating an ephemeral CI key."
+            store_password="$(openssl rand -hex 32)"
+            key_alias="imeautoswitcher-ci"
+            key_password="$store_password"
+            keytool -genkeypair -noprompt \
+              -keystore app/ci-keystore.jks \
+              -storetype PKCS12 \
+              -storepass "$store_password" \
+              -keypass "$key_password" \
+              -alias "$key_alias" \
+              -keyalg RSA \
+              -keysize 3072 \
+              -validity 3650 \
+              -dname "CN=ImeAutoSwitcher CI Build"
+          fi
+          {
+            echo "KEYSTORE_PASSWORD=$store_password"
+            echo "KEY_ALIAS=$key_alias"
+            echo "KEY_PASSWORD=$key_password"
+          } >> "$GITHUB_ENV"
 
       - name: Build Debug & Release APKs
         env:
           KEYSTORE_PATH: "ci-keystore.jks"
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+      - name: Verify Release APK signature
+        run: |
+          set -euo pipefail
+          apk_path="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$apk_path"
+          apksigner_path="$(find "${ANDROID_HOME:?}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$apksigner_path"
+          "$apksigner_path" verify --verbose "$apk_path"
 
       - name: Collect APK Artifacts
         run: |

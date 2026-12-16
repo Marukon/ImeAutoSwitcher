@@ -35,6 +35,8 @@ android {
     val signStorePassword = System.getenv("KEYSTORE_PASSWORD")
     val signKeyAlias = System.getenv("KEY_ALIAS")
     val signKeyPassword = System.getenv("KEY_PASSWORD")
+        ?.takeIf { it.isNotBlank() }
+        ?: signStorePassword
     val hasReleaseSigning = !signKeystorePath.isNullOrBlank() &&
         !signStorePassword.isNullOrBlank() &&
         !signKeyAlias.isNullOrBlank() &&

@@ -30,12 +30,12 @@ jobs:
           KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD_SECRET" && -n "$KEY_ALIAS_SECRET" && -n "$KEY_PASSWORD_SECRET" ]]; then
+          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD_SECRET" && -n "$KEY_ALIAS_SECRET" ]]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/ci-keystore.jks
             test -s app/ci-keystore.jks
             store_password="$KEYSTORE_PASSWORD_SECRET"
             key_alias="$KEY_ALIAS_SECRET"
-            key_password="$KEY_PASSWORD_SECRET"
+            key_password="${KEY_PASSWORD_SECRET:-$store_password}"
           else
             echo "Signing secrets are incomplete; generating an ephemeral test key."
             store_password="$(openssl rand -hex 32)"
@@ -63,6 +63,15 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify Release APK signature
+        run: |
+          set -euo pipefail
+          apk_path="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$apk_path"
+          apksigner_path="$(find "${ANDROID_HOME:?}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$apksigner_path"
+          "$apksigner_path" verify --verbose "$apk_path"
 
       - name: Upload Release APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
