@@ -56,6 +56,9 @@ class MainViewModel : ViewModel() {
     private val _defaultImeId = MutableStateFlow("")
     val defaultImeId: StateFlow<String> = _defaultImeId
 
+    private val _passwordImeId = MutableStateFlow("")
+    val passwordImeId: StateFlow<String> = _passwordImeId
+
     private val _aggressiveRecheck = MutableStateFlow(false)
     val aggressiveRecheck: StateFlow<Boolean> = _aggressiveRecheck
     private val _clipboardSync = MutableStateFlow(false)
@@ -159,6 +162,7 @@ class MainViewModel : ViewModel() {
     fun init(context: Context) {
         _globalEnabled.value = ConfigManager.isGlobalEnabled(context)
         _defaultImeId.value = ConfigManager.getDefaultIme(context)
+        _passwordImeId.value = ConfigManager.getPasswordIme(context)
         _hideNoLauncher.value = ConfigManager.isHideNoLauncher(context)
         _aggressiveRecheck.value = ConfigManager.isAggressiveRecheck(context)
         _clipboardSync.value = ConfigManager.isClipboardSync(context)
@@ -222,6 +226,11 @@ class MainViewModel : ViewModel() {
     fun setDefaultIme(context: Context, imeId: String) {
         _defaultImeId.value = imeId
         ConfigManager.setDefaultIme(context, imeId)
+    }
+
+    fun setPasswordIme(context: Context, imeId: String) {
+        _passwordImeId.value = imeId
+        ConfigManager.setPasswordIme(context, imeId)
     }
 
     fun setHideNoLauncher(context: Context, hide: Boolean) {

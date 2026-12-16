@@ -30,6 +30,7 @@ object ConfigManager {
 
     const val KEY_GLOBAL_ENABLED = "global_enabled"
     const val KEY_DEFAULT_IME = "default_ime"
+    const val KEY_PASSWORD_IME = "password_ime"
     const val KEY_HIDE_NO_LAUNCHER = "hide_no_launcher"
     const val KEY_AGGRESSIVE_RECHECK = "aggressive_recheck"
     const val KEY_CLIPBOARD_SYNC = "clipboard_sync"
@@ -100,6 +101,15 @@ object ConfigManager {
 
     fun setDefaultIme(context: Context, imeId: String) = synchronized(configLock) {
         getPrefs(context).edit().putString(KEY_DEFAULT_IME, imeId).apply()
+        notifyHook(context)
+    }
+
+    fun getPasswordIme(context: Context): String {
+        return getPrefs(context).getString(KEY_PASSWORD_IME, "") ?: ""
+    }
+
+    fun setPasswordIme(context: Context, imeId: String) = synchronized(configLock) {
+        getPrefs(context).edit().putString(KEY_PASSWORD_IME, imeId).apply()
         notifyHook(context)
     }
 
@@ -251,6 +261,7 @@ object ConfigManager {
         val map = mapOf(
             KEY_GLOBAL_ENABLED to isGlobalEnabled(context).toString(),
             KEY_DEFAULT_IME to getDefaultIme(context),
+            KEY_PASSWORD_IME to getPasswordIme(context),
             KEY_AGGRESSIVE_RECHECK to isAggressiveRecheck(context).toString(),
             KEY_CLIPBOARD_SYNC to isClipboardSync(context).toString(),
             KEY_APP_RULES to (getPrefs(context).getString(KEY_APP_RULES, "{}") ?: "{}"),
@@ -265,7 +276,7 @@ object ConfigManager {
     }
 
     private val backupKeys = setOf(
-        KEY_GLOBAL_ENABLED, KEY_DEFAULT_IME, KEY_AGGRESSIVE_RECHECK, KEY_CLIPBOARD_SYNC,
+        KEY_GLOBAL_ENABLED, KEY_DEFAULT_IME, KEY_PASSWORD_IME, KEY_AGGRESSIVE_RECHECK, KEY_CLIPBOARD_SYNC,
         KEY_APP_RULES, KEY_GROUPS, KEY_KNOWN_IME_PACKAGES
     )
 
@@ -298,6 +309,7 @@ object ConfigManager {
             val editor = getPrefs(context).edit()
             editor.putBoolean(KEY_GLOBAL_ENABLED, enabled)
             editor.putString(KEY_DEFAULT_IME, map[KEY_DEFAULT_IME] ?: "")
+            editor.putString(KEY_PASSWORD_IME, map[KEY_PASSWORD_IME] ?: "")
             editor.putBoolean(KEY_AGGRESSIVE_RECHECK, recheck)
             editor.putBoolean(KEY_CLIPBOARD_SYNC, clipboardSync)
             editor.putString(KEY_APP_RULES, json.encodeToString(cleanedRules))
@@ -319,6 +331,7 @@ object ConfigManager {
         val fullJson: String
         val globalEnabled: Boolean
         val defaultIme: String
+        val passwordIme: String
         val aggressiveRecheck: Boolean
         val clipboardSync: Boolean
         val appRulesJson: String
@@ -328,6 +341,7 @@ object ConfigManager {
             fullJson = buildFullConfigJson(appContext)
             globalEnabled = isGlobalEnabled(appContext)
             defaultIme = getDefaultIme(appContext)
+            passwordIme = getPasswordIme(appContext)
             aggressiveRecheck = isAggressiveRecheck(appContext)
             clipboardSync = isClipboardSync(appContext)
             appRulesJson = getPrefs(appContext).getString(KEY_APP_RULES, "{}") ?: "{}"
@@ -390,6 +404,7 @@ object ConfigManager {
                         putExtra(EXTRA_SENDER_TOKEN, senderToken)
                         putExtra(KEY_GLOBAL_ENABLED, globalEnabled)
                         putExtra(KEY_DEFAULT_IME, defaultIme)
+                        putExtra(KEY_PASSWORD_IME, passwordIme)
                         putExtra(KEY_AGGRESSIVE_RECHECK, aggressiveRecheck)
                         putExtra(KEY_CLIPBOARD_SYNC, clipboardSync)
                         putExtra(KEY_APP_RULES, appRulesJson)

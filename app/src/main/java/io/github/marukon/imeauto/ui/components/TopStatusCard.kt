@@ -24,6 +24,8 @@ fun TopStatusCard(
     onGlobalEnabledChange: (Boolean) -> Unit,
     defaultImeLabel: String,
     onDefaultImeClick: () -> Unit,
+    passwordImeLabel: String,
+    onPasswordImeClick: () -> Unit,
     groupCount: Int,
     onOpenGroupManager: () -> Unit,
     modifier: Modifier = Modifier
@@ -55,6 +57,8 @@ fun TopStatusCard(
         Surface(shape = RoundedCornerShape(16.dp), color = scheme.surfaceContainerLow) {
             Column {
                 SettingsEntry(Icons.Default.Keyboard, "回退输入法", defaultImeLabel, onDefaultImeClick)
+                HorizontalDivider(Modifier.padding(start = 54.dp, end = 16.dp), color = scheme.outlineVariant)
+                SettingsEntry(Icons.Default.Keyboard, "密码输入法", passwordImeLabel, onPasswordImeClick)
                 HorizontalDivider(Modifier.padding(start = 54.dp, end = 16.dp), color = scheme.outlineVariant)
                 SettingsEntry(Icons.Default.Folder, "应用分组", if (groupCount == 0) "创建分组" else "$groupCount 个分组", onOpenGroupManager)
             }

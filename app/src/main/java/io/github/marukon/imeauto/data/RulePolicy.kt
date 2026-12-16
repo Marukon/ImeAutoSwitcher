@@ -1,5 +1,7 @@
 package io.github.marukon.imeauto.data
 
+import android.text.InputType
+
 internal sealed interface AppRule {
     data object Default : AppRule
     data object Keep : AppRule
@@ -20,6 +22,32 @@ internal object RulePolicy {
             target == ConfigManager.RULE_KEEP_CURRENT -> AppRule.Keep
             target != null && isKeyboard(target) -> AppRule.Keyboard(target)
             else -> AppRule.Default
+        }
+    }
+
+    fun resolveForInput(
+        raw: String?,
+        groups: Map<String, String>,
+        passwordImeId: String?,
+        isPasswordInput: Boolean,
+        isImeApp: () -> Boolean
+    ): AppRule {
+        passwordImeId?.takeIf { isPasswordInput && isKeyboard(it) }?.let {
+            return AppRule.Keyboard(it)
+        }
+        return resolve(raw, groups, isImeApp)
+    }
+
+    fun isPasswordInput(inputType: Int): Boolean {
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return when (inputClass) {
+            InputType.TYPE_CLASS_TEXT ->
+                variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
         }
     }
 }

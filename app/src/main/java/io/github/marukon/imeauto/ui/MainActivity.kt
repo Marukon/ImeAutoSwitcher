@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
                 val globalEnabled by viewModel.globalEnabled.collectAsState()
                 val defaultImeId by viewModel.defaultImeId.collectAsState()
+                val passwordImeId by viewModel.passwordImeId.collectAsState()
                 val hideNoLauncher by viewModel.hideNoLauncher.collectAsState()
                 val hideLauncherIcon by viewModel.hideLauncherIcon.collectAsState()
                 val aggressiveRecheck by viewModel.aggressiveRecheck.collectAsState()
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 var showGroupManagerDialog by remember { mutableStateOf(false) }
                 var showAboutDialog by remember { mutableStateOf(false) }
                 var showHideIconConfirmDialog by remember { mutableStateOf(false) }
+                var isPickingPasswordIme by remember { mutableStateOf(false) }
 
                 // Backup: Export JSON
                 val exportLauncher = rememberLauncherForActivityResult(
@@ -166,6 +168,11 @@ class MainActivity : ComponentActivity() {
                     defaultImeId.isEmpty() -> "切换前的输入法"
                     else -> imes.firstOrNull { it.id == defaultImeId }?.label
                         ?: if (isLoading || loadFailed) defaultImeId else "暂不可用 · $defaultImeId"
+                }
+                val passwordImeLabel = if (passwordImeId.isEmpty()) {
+                    "未设置 · 使用应用规则"
+                } else {
+                    imes.firstOrNull { it.id == passwordImeId }?.label ?: passwordImeId
                 }
 
                 Scaffold(
@@ -346,6 +353,8 @@ class MainActivity : ComponentActivity() {
                                         onGlobalEnabledChange = { viewModel.setGlobalEnabled(context, it) },
                                         defaultImeLabel = defaultImeLabel,
                                         onDefaultImeClick = { viewModel.setPickingDefaultIme(true) },
+                                        passwordImeLabel = passwordImeLabel,
+                                        onPasswordImeClick = { isPickingPasswordIme = true },
                                         groupCount = groups.size,
                                         onOpenGroupManager = { showGroupManagerDialog = true }
                                     )
@@ -549,6 +558,25 @@ class MainActivity : ComponentActivity() {
                                     viewModel.setPickingDefaultIme(false)
                                 },
                                 onDismiss = { viewModel.setPickingDefaultIme(false) }
+                            )
+                        }
+
+                        if (isPickingPasswordIme) {
+                            ImeSelectDialog(
+                                title = stringResource(R.string.password_ime_title),
+                                currentSelectedId = passwordImeId,
+                                allowDefaultOption = false,
+                                allowFollowSystemDefault = true,
+                                allowKeepCurrent = false,
+                                description = stringResource(R.string.password_ime_desc),
+                                followSystemDefaultTitle = "不启用专用输入法",
+                                followSystemDefaultDescription = "继续遵循当前应用规则。",
+                                imes = imes,
+                                onSelectIme = { imeId ->
+                                    viewModel.setPasswordIme(context, imeId ?: "")
+                                    isPickingPasswordIme = false
+                                },
+                                onDismiss = { isPickingPasswordIme = false }
                             )
                         }
 

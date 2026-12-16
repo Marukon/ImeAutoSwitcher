@@ -1,5 +1,6 @@
 package io.github.marukon.imeauto.data
 
+import android.text.InputType
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,6 +28,52 @@ class RulePolicyTest {
             assertEquals(AppRule.Keep, RulePolicy.resolve("group:keep", groups) { isIme })
             assertEquals(AppRule.Default, RulePolicy.resolve("group:missing", groups) { isIme })
         }
+    }
+
+    @Test fun passwordInputUsesTheDedicatedImeAndOtherFieldsKeepAppRules() {
+        assertEquals(
+            AppRule.Keyboard("secure/.Ime"),
+            RulePolicy.resolveForInput(work, groups, "secure/.Ime", true) { false }
+        )
+        assertEquals(
+            AppRule.Keyboard(work),
+            RulePolicy.resolveForInput(work, groups, "secure/.Ime", false) { false }
+        )
+        assertEquals(
+            AppRule.Keyboard(work),
+            RulePolicy.resolveForInput(work, groups, "", true) { false }
+        )
+    }
+
+    @Test fun leavingPasswordInputReturnsToTheAppSpecificIme() {
+        val passwordSession = RestoreSession()
+        val switches = mutableListOf<String>()
+        val passwordRule = RulePolicy.resolveForInput(work, groups, "secure/.Ime", true) { false }
+        val appRule = RulePolicy.resolveForInput(work, groups, "secure/.Ime", false) { false }
+        val applyRule: (AppRule) -> Unit = { rule ->
+            passwordSession.apply(
+                rule,
+                fallback = { home },
+                sameIme = { a, b -> a == b }
+            ) { target ->
+                switches += target
+                true
+            }
+        }
+
+        applyRule(passwordRule)
+        applyRule(appRule)
+
+        assertEquals(listOf("secure/.Ime", work), switches)
+    }
+
+    @Test fun detectsTextAndNumericPasswordVariationsOnly() {
+        assertTrue(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD))
+        assertTrue(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))
+        assertTrue(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+        assertTrue(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD))
+        assertFalse(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS))
+        assertFalse(RulePolicy.isPasswordInput(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL))
     }
 
     @Test fun ordinaryAppsDoNotForceTheDefaultOutsideACustomSession() {

@@ -59,6 +59,7 @@ object SystemServerHook {
         @Volatile var lastProgrammaticTarget: String? = null
         @Volatile var userOverriddenInSession: Boolean = false
         @Volatile var activePackage: String? = null
+        @Volatile var activePasswordInput: Boolean = false
         @Volatile var lastEvaluatedPackage: String? = null
         @Volatile var pendingVerificationTask: ScheduledFuture<*>? = null
     }
@@ -92,6 +93,7 @@ object SystemServerHook {
     private val configGeneration = AtomicLong(0L)
     @Volatile private var isGlobalEnabled = true
     @Volatile private var configuredDefaultIme = ""
+    @Volatile private var configuredPasswordIme = ""
     @Volatile private var aggressiveRecheck = false
     @Volatile private var appRules: Map<String, String> = emptyMap()
     @Volatile private var groupsMap: Map<String, String> = emptyMap()
@@ -320,6 +322,7 @@ object SystemServerHook {
                             if (isGlobalEnabled) {
                                 val args = chain.args
                                 val editorInfo = args.firstOrNull { it is EditorInfo } as? EditorInfo
+                                val isPasswordInput = editorInfo?.let { RulePolicy.isPasswordInput(it.inputType) } == true
                                 val userId = if (userIdArgIdx >= 0) {
                                     (args.getOrNull(userIdArgIdx) as? Int) ?: currentUserId
                                 } else {
@@ -329,7 +332,12 @@ object SystemServerHook {
                                 val targetPkg = if (!editorPkg.isNullOrEmpty()) editorPkg else currentForegroundPackage
 
                                 if (!targetPkg.isNullOrEmpty()) {
-                                    syncImeBeforeInputFocus(targetPkg, userId, hasEditor = editorInfo != null)
+                                    syncImeBeforeInputFocus(
+                                        targetPkg,
+                                        userId,
+                                        hasEditor = editorInfo != null,
+                                        isPasswordInput = isPasswordInput
+                                    )
                                 }
                             }
                         } catch (t: Throwable) {
@@ -350,7 +358,12 @@ object SystemServerHook {
      * Synchronously ensures IMMS & Settings.Secure reflect the expected IME before
      * IMMS acquires ImfLock inside startInputOrWindowGainedFocus.
      */
-    private fun syncImeBeforeInputFocus(packageName: String, userId: Int, hasEditor: Boolean) {
+    private fun syncImeBeforeInputFocus(
+        packageName: String,
+        userId: Int,
+        hasEditor: Boolean,
+        isPasswordInput: Boolean
+    ) {
         if (!hasEditor && TRANSIENT_SYSTEM_PACKAGES.contains(packageName)) {
             return
         }
@@ -366,6 +379,7 @@ object SystemServerHook {
                 if (state.activePackage != packageName) {
                     state.userOverriddenInSession = false
                     state.activePackage = packageName
+                    state.activePasswordInput = false
                 }
                 true
             } else {
@@ -373,13 +387,20 @@ object SystemServerHook {
             }
         }
 
+        state.activePasswordInput = isPasswordInput
         if (state.userOverriddenInSession) {
             return
         }
 
         val curGen = configGeneration.get()
+        val requestedRule = resolveRuleForPackage(packageName, isPasswordInput)
         if (!isPackageChanged && state.lastEvaluatedPackage == packageName && state.lastConfigGen == curGen) {
-            if (!aggressiveRecheck || !state.session.needsRestore) return
+            val ruleAlreadyApplied = synchronized(state) { state.lastRule == requestedRule }
+            if (ruleAlreadyApplied && (!aggressiveRecheck || !state.session.needsRestore)) return
+            if (!ruleAlreadyApplied) {
+                applyRuleForPackage(packageName, userId, triggerSource = "StartInput", isPasswordInput = isPasswordInput)
+                return
+            }
             val now = android.os.SystemClock.uptimeMillis()
             val last = state.lastFocusCheckTime.get()
             if (now - last <= 150 || !state.lastFocusCheckTime.compareAndSet(last, now)) return
@@ -390,7 +411,7 @@ object SystemServerHook {
             return
         }
 
-        applyRuleForPackage(packageName, userId, triggerSource = "StartInput")
+        applyRuleForPackage(packageName, userId, triggerSource = "StartInput", isPasswordInput = isPasswordInput)
     }
 
     private fun handleExternalImeSwitch(imeId: String, userId: Int) {
@@ -735,6 +756,10 @@ object SystemServerHook {
                 val ime = root.optString(ConfigManager.KEY_DEFAULT_IME, "")
                 configuredDefaultIme = if (isValidImeId(ime)) ime else ""
             }
+            if (root.has(ConfigManager.KEY_PASSWORD_IME)) {
+                val ime = root.optString(ConfigManager.KEY_PASSWORD_IME, "")
+                configuredPasswordIme = if (isValidImeId(ime)) ime else ""
+            }
             ClipboardSyncHook.setEnabled(isGlobalEnabled && root.optBoolean(ConfigManager.KEY_CLIPBOARD_SYNC, false))
             if (root.has(ConfigManager.KEY_AGGRESSIVE_RECHECK)) {
                 aggressiveRecheck = root.optBoolean(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
@@ -790,6 +815,8 @@ object SystemServerHook {
             isGlobalEnabled = bundle.getBoolean(ConfigManager.KEY_GLOBAL_ENABLED, true)
             val ime = bundle.getString(ConfigManager.KEY_DEFAULT_IME, "") ?: ""
             configuredDefaultIme = if (isValidImeId(ime)) ime else ""
+            val passwordIme = bundle.getString(ConfigManager.KEY_PASSWORD_IME, "") ?: ""
+            configuredPasswordIme = if (isValidImeId(passwordIme)) passwordIme else ""
             ClipboardSyncHook.setEnabled(isGlobalEnabled && bundle.getBoolean(ConfigManager.KEY_CLIPBOARD_SYNC, false))
             aggressiveRecheck = bundle.getBoolean(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
             bundle.getString(ConfigManager.KEY_APP_RULES)?.takeIf { it.isNotEmpty() }?.let { raw ->
@@ -819,6 +846,8 @@ object SystemServerHook {
         isGlobalEnabled = intent.getBooleanExtra(ConfigManager.KEY_GLOBAL_ENABLED, true)
         val imeFromIntent = intent.getStringExtra(ConfigManager.KEY_DEFAULT_IME)
         configuredDefaultIme = if (isValidImeId(imeFromIntent)) imeFromIntent!! else ""
+        val passwordImeFromIntent = intent.getStringExtra(ConfigManager.KEY_PASSWORD_IME)
+        configuredPasswordIme = if (isValidImeId(passwordImeFromIntent)) passwordImeFromIntent!! else ""
         ClipboardSyncHook.setEnabled(isGlobalEnabled && intent.getBooleanExtra(ConfigManager.KEY_CLIPBOARD_SYNC, false))
         aggressiveRecheck = intent.getBooleanExtra(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
 
@@ -858,6 +887,7 @@ object SystemServerHook {
             if (state.activePackage != packageName) {
                 state.activePackage = packageName
                 state.userOverriddenInSession = false
+                state.activePasswordInput = false
             }
         }
 
@@ -884,13 +914,14 @@ object SystemServerHook {
         packageName: String,
         userId: Int,
         triggerSource: String,
-        forceReevaluate: Boolean = false
+        forceReevaluate: Boolean = false,
+        isPasswordInput: Boolean? = null
     ) {
         val state = stateFor(userId)
         synchronized(state) {
             if (!isGlobalEnabled || currentUserId != userId || currentForegroundPackage != packageName) return
             val curGen = configGeneration.get()
-            val rule = RulePolicy.resolve(appRules[packageName], groupsMap) { isImePackage(packageName) }
+            val rule = resolveRuleForPackage(packageName, isPasswordInput ?: state.activePasswordInput)
             if (!forceReevaluate &&
                 state.lastEvaluatedPackage == packageName &&
                 state.lastConfigGen == curGen &&
@@ -931,6 +962,14 @@ object SystemServerHook {
             }
         }
     }
+
+    private fun resolveRuleForPackage(packageName: String, isPasswordInput: Boolean): AppRule =
+        RulePolicy.resolveForInput(
+            raw = appRules[packageName],
+            groups = groupsMap,
+            passwordImeId = configuredPasswordIme,
+            isPasswordInput = isPasswordInput
+        ) { isImePackage(packageName) }
 
     private fun hasFixedFallback(userId: Int): Boolean {
         val configured = configuredDefaultIme

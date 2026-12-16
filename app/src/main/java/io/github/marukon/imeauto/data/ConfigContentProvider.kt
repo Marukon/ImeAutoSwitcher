@@ -26,6 +26,7 @@ class ConfigContentProvider : ContentProvider() {
                 Bundle().apply {
                     putBoolean(ConfigManager.KEY_GLOBAL_ENABLED, ConfigManager.isGlobalEnabled(ctx))
                     putString(ConfigManager.KEY_DEFAULT_IME, ConfigManager.getDefaultIme(ctx))
+                    putString(ConfigManager.KEY_PASSWORD_IME, ConfigManager.getPasswordIme(ctx))
                     putBoolean(ConfigManager.KEY_AGGRESSIVE_RECHECK, ConfigManager.isAggressiveRecheck(ctx))
                     putBoolean(ConfigManager.KEY_CLIPBOARD_SYNC, ConfigManager.isClipboardSync(ctx))
                     putString(
