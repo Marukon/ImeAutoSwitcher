@@ -36,24 +36,56 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
-      - name: Setup Keystore from Secret
+      - name: Validate signing secrets and keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "${KEYSTORE_BASE64}"
-          echo "${KEYSTORE_BASE64}" | base64 -d > app/release-keystore.jks
-          test -s app/release-keystore.jks
+          test -n "$KEYSTORE_BASE64" || { echo "KEYSTORE_BASE64 is missing"; exit 1; }
+          test -n "$KEYSTORE_PASSWORD_SECRET" || { echo "KEYSTORE_PASSWORD is missing"; exit 1; }
+          test -n "$KEY_ALIAS_SECRET" || { echo "KEY_ALIAS is missing"; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/release-keystore.jks
+          test -s app/release-keystore.jks || { echo "Decoded keystore is empty"; exit 1; }
+          key_password="${KEY_PASSWORD_SECRET:-$KEYSTORE_PASSWORD_SECRET}"
+          if [[ -z "$KEY_PASSWORD_SECRET" ]]; then
+            echo "KEY_PASSWORD is empty; validating with KEYSTORE_PASSWORD as configured."
+          fi
+          keytool -list -keystore app/release-keystore.jks \
+            -storepass "$KEYSTORE_PASSWORD_SECRET" -alias "$KEY_ALIAS_SECRET" >/dev/null
+          validation_dir="$(mktemp -d)"
+          trap 'rm -rf "$validation_dir"' EXIT
+          printf 'keystore validation\n' > "$validation_dir/payload.txt"
+          jar --create --file "$validation_dir/unsigned.jar" -C "$validation_dir" payload.txt
+          jarsigner -keystore app/release-keystore.jks \
+            -storepass "$KEYSTORE_PASSWORD_SECRET" -keypass "$key_password" \
+            -signedjar "$validation_dir/signed.jar" "$validation_dir/unsigned.jar" \
+            "$KEY_ALIAS_SECRET" >/dev/null
+          jarsigner -verify "$validation_dir/signed.jar" >/dev/null
+          echo "Keystore, alias, and key password validated."
+          {
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD_SECRET"
+            echo "KEY_ALIAS=$KEY_ALIAS_SECRET"
+            echo "KEY_PASSWORD=$key_password"
+          } >> "$GITHUB_ENV"
 
       - name: Build Release APK
         env:
           KEYSTORE_PATH: "release-keystore.jks"
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+
+      - name: Verify Release APK signature
+        run: |
+          set -euo pipefail
+          apk_path="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$apk_path"
+          apksigner_path="$(find "${ANDROID_HOME:?}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$apksigner_path"
+          "$apksigner_path" verify --verbose "$apk_path"
 
       - name: Extract Version & Prepare Release Metadata
         id: meta

@@ -39,7 +39,7 @@ jobs:
           java-version: "17"
           cache: "gradle"
 
-      - name: Setup Keystore from Secret
+      - name: Validate signing secrets and keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -47,31 +47,30 @@ jobs:
           KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD_SECRET" && -n "$KEY_ALIAS_SECRET" ]]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/ci-keystore.jks
-            test -s app/ci-keystore.jks
-            store_password="$KEYSTORE_PASSWORD_SECRET"
-            key_alias="$KEY_ALIAS_SECRET"
-            key_password="${KEY_PASSWORD_SECRET:-$store_password}"
-          else
-            echo "Signing secrets are incomplete; generating an ephemeral CI key."
-            store_password="$(openssl rand -hex 32)"
-            key_alias="imeautoswitcher-ci"
-            key_password="$store_password"
-            keytool -genkeypair -noprompt \
-              -keystore app/ci-keystore.jks \
-              -storetype PKCS12 \
-              -storepass "$store_password" \
-              -keypass "$key_password" \
-              -alias "$key_alias" \
-              -keyalg RSA \
-              -keysize 3072 \
-              -validity 3650 \
-              -dname "CN=ImeAutoSwitcher CI Build"
+          test -n "$KEYSTORE_BASE64" || { echo "KEYSTORE_BASE64 is missing"; exit 1; }
+          test -n "$KEYSTORE_PASSWORD_SECRET" || { echo "KEYSTORE_PASSWORD is missing"; exit 1; }
+          test -n "$KEY_ALIAS_SECRET" || { echo "KEY_ALIAS is missing"; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > app/ci-keystore.jks
+          test -s app/ci-keystore.jks || { echo "Decoded keystore is empty"; exit 1; }
+          key_password="${KEY_PASSWORD_SECRET:-$KEYSTORE_PASSWORD_SECRET}"
+          if [[ -z "$KEY_PASSWORD_SECRET" ]]; then
+            echo "KEY_PASSWORD is empty; validating with KEYSTORE_PASSWORD as configured."
           fi
+          keytool -list -keystore app/ci-keystore.jks \
+            -storepass "$KEYSTORE_PASSWORD_SECRET" -alias "$KEY_ALIAS_SECRET" >/dev/null
+          validation_dir="$(mktemp -d)"
+          trap 'rm -rf "$validation_dir"' EXIT
+          printf 'keystore validation\n' > "$validation_dir/payload.txt"
+          jar --create --file "$validation_dir/unsigned.jar" -C "$validation_dir" payload.txt
+          jarsigner -keystore app/ci-keystore.jks \
+            -storepass "$KEYSTORE_PASSWORD_SECRET" -keypass "$key_password" \
+            -signedjar "$validation_dir/signed.jar" "$validation_dir/unsigned.jar" \
+            "$KEY_ALIAS_SECRET" >/dev/null
+          jarsigner -verify "$validation_dir/signed.jar" >/dev/null
+          echo "Keystore, alias, and key password validated."
           {
-            echo "KEYSTORE_PASSWORD=$store_password"
-            echo "KEY_ALIAS=$key_alias"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD_SECRET"
+            echo "KEY_ALIAS=$KEY_ALIAS_SECRET"
             echo "KEY_PASSWORD=$key_password"
           } >> "$GITHUB_ENV"
 
