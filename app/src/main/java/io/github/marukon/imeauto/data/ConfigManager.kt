@@ -7,13 +7,12 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.provider.Settings
-import android.util.Base64
 import android.util.Log
+import io.github.libxposed.service.XposedService
 import io.github.marukon.imeauto.data.model.ImeGroup
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -21,6 +20,7 @@ object ConfigManager {
     const val ACTION_SYNC_CONFIG = "io.github.marukon.imeauto.ACTION_SYNC_CONFIG"
     const val EXTRA_SENDER_TOKEN = "sender_token"
     private const val PREFS_NAME = "ime_auto_config"
+    const val REMOTE_PREFS_GROUP = "ime_auto_config"
     const val ACTIVE_FLAG_KEY = "io_github_marukon_imeauto_active"
     const val SETTINGS_CONFIG_KEY = "io_github_marukon_imeauto_config"
     const val SYSTEM_CONFIG_PATH = "/data/system/imeauto_config.json"
@@ -37,9 +37,13 @@ object ConfigManager {
     const val KEY_APP_RULES = "app_rules"
     const val KEY_GROUPS = "groups"
     const val KEY_KNOWN_IME_PACKAGES = "known_ime_packages"
+    const val KEY_UPDATED_AT = "updated_at"
 
     private val configLock = Any()
-    private val rootSyncExecutor = Executors.newSingleThreadExecutor()
+    private val remoteSyncExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var xposedService: XposedService? = null
 
     @Volatile
     var isFrameworkServiceConnected: Boolean = false
@@ -85,12 +89,24 @@ object ConfigManager {
         return selfHookFallback
     }
 
+    fun getUpdatedAt(context: Context): Long {
+        return getPrefs(context).getLong(KEY_UPDATED_AT, 0L)
+    }
+
+    private fun nextUpdatedAt(context: Context): Long {
+        val current = getUpdatedAt(context)
+        return maxOf(System.currentTimeMillis(), current + 1L)
+    }
+
     fun isGlobalEnabled(context: Context): Boolean {
         return getPrefs(context).getBoolean(KEY_GLOBAL_ENABLED, true)
     }
 
     fun setGlobalEnabled(context: Context, enabled: Boolean) = synchronized(configLock) {
-        getPrefs(context).edit().putBoolean(KEY_GLOBAL_ENABLED, enabled).apply()
+        getPrefs(context).edit()
+            .putBoolean(KEY_GLOBAL_ENABLED, enabled)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -99,7 +115,10 @@ object ConfigManager {
     }
 
     fun setDefaultIme(context: Context, imeId: String) = synchronized(configLock) {
-        getPrefs(context).edit().putString(KEY_DEFAULT_IME, imeId).apply()
+        getPrefs(context).edit()
+            .putString(KEY_DEFAULT_IME, imeId)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -116,7 +135,10 @@ object ConfigManager {
     }
 
     fun setAggressiveRecheck(context: Context, recheck: Boolean) = synchronized(configLock) {
-        getPrefs(context).edit().putBoolean(KEY_AGGRESSIVE_RECHECK, recheck).apply()
+        getPrefs(context).edit()
+            .putBoolean(KEY_AGGRESSIVE_RECHECK, recheck)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
     fun isClipboardSync(context: Context): Boolean {
@@ -124,7 +146,10 @@ object ConfigManager {
     }
 
     fun setClipboardSync(context: Context, clipboardSync: Boolean) = synchronized(configLock) {
-        getPrefs(context).edit().putBoolean(KEY_CLIPBOARD_SYNC, clipboardSync).apply()
+        getPrefs(context).edit()
+            .putBoolean(KEY_CLIPBOARD_SYNC, clipboardSync)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -172,7 +197,10 @@ object ConfigManager {
             current[packageName] = imeId
         }
         val encoded = json.encodeToString(current)
-        getPrefs(context).edit().putString(KEY_APP_RULES, encoded).apply()
+        getPrefs(context).edit()
+            .putString(KEY_APP_RULES, encoded)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -187,7 +215,10 @@ object ConfigManager {
 
     fun saveGroups(context: Context, groups: List<ImeGroup>) = synchronized(configLock) {
         val encoded = json.encodeToString(groups)
-        getPrefs(context).edit().putString(KEY_GROUPS, encoded).apply()
+        getPrefs(context).edit()
+            .putString(KEY_GROUPS, encoded)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -200,7 +231,10 @@ object ConfigManager {
         )
         current.add(newGroup)
         val encoded = json.encodeToString(current)
-        getPrefs(context).edit().putString(KEY_GROUPS, encoded).apply()
+        getPrefs(context).edit()
+            .putString(KEY_GROUPS, encoded)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
         newGroup
     }
@@ -210,7 +244,10 @@ object ConfigManager {
             if (it.id == updated.id) updated else it
         }
         val encoded = json.encodeToString(current)
-        getPrefs(context).edit().putString(KEY_GROUPS, encoded).apply()
+        getPrefs(context).edit()
+            .putString(KEY_GROUPS, encoded)
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -223,7 +260,8 @@ object ConfigManager {
         getPrefs(context).edit()
             .putString(KEY_GROUPS, json.encodeToString(currentGroups))
             .putString(KEY_APP_RULES, json.encodeToString(currentRules))
-            .apply()
+            .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            .commit()
         notifyHook(context)
     }
 
@@ -235,7 +273,10 @@ object ConfigManager {
         val current = getKnownImePackages(context).toSet()
         val changed = current != packages
         if (changed) {
-            getPrefs(context).edit().putStringSet(KEY_KNOWN_IME_PACKAGES, packages.toSet()).apply()
+            getPrefs(context).edit()
+                .putStringSet(KEY_KNOWN_IME_PACKAGES, packages.toSet())
+                .putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+                .commit()
             if (syncNow) {
                 notifyHook(context)
             }
@@ -243,10 +284,15 @@ object ConfigManager {
         changed
     }
 
-    fun buildFullConfigJson(context: Context): String {
+    fun buildFullConfigJson(context: Context): String = synchronized(configLock) {
         val groupsJson = json.encodeToString(getGroups(context))
         val knownImeList = getKnownImePackages(context).toList()
         val knownImeJson = json.encodeToString(knownImeList)
+        var updatedAt = getUpdatedAt(context)
+        if (updatedAt == 0L) {
+            updatedAt = nextUpdatedAt(context)
+            getPrefs(context).edit().putLong(KEY_UPDATED_AT, updatedAt).commit()
+        }
 
         val map = mapOf(
             KEY_GLOBAL_ENABLED to isGlobalEnabled(context).toString(),
@@ -255,9 +301,10 @@ object ConfigManager {
             KEY_CLIPBOARD_SYNC to isClipboardSync(context).toString(),
             KEY_APP_RULES to (getPrefs(context).getString(KEY_APP_RULES, "{}") ?: "{}"),
             KEY_GROUPS to groupsJson,
-            KEY_KNOWN_IME_PACKAGES to knownImeJson
+            KEY_KNOWN_IME_PACKAGES to knownImeJson,
+            KEY_UPDATED_AT to updatedAt.toString()
         )
-        return json.encodeToString(map)
+        json.encodeToString(map)
     }
 
     fun exportConfigJson(context: Context): String {
@@ -305,7 +352,8 @@ object ConfigManager {
 
             knownPackages?.let { editor.putStringSet(KEY_KNOWN_IME_PACKAGES, it) }
 
-            editor.apply()
+            editor.putLong(KEY_UPDATED_AT, nextUpdatedAt(context))
+            editor.commit()
             notifyHook(context)
             true
         } catch (t: Throwable) {
@@ -314,9 +362,46 @@ object ConfigManager {
         }
     }
 
+    fun onXposedServiceBound(context: Context, service: XposedService) {
+        xposedService = service
+        val appContext = context.applicationContext ?: context
+        syncToRemotePreferencesAsync(appContext)
+    }
+
+    fun onXposedServiceDied() {
+        xposedService = null
+    }
+
+    private fun syncToRemotePreferencesAsync(context: Context) {
+        val fullJson = buildFullConfigJson(context)
+        val updatedAt = getUpdatedAt(context)
+        syncToRemotePreferencesAsync(fullJson, updatedAt)
+    }
+
+    private fun syncToRemotePreferencesAsync(fullJson: String, updatedAt: Long) {
+        val service = xposedService ?: return
+        remoteSyncExecutor.execute {
+            try {
+                val remotePrefs = service.getRemotePreferences(REMOTE_PREFS_GROUP)
+                val existingJson = remotePrefs.getString(SETTINGS_CONFIG_KEY, null)
+                val existingUpdatedAt = remotePrefs.getLong(KEY_UPDATED_AT, 0L)
+                if (existingJson == fullJson && existingUpdatedAt >= updatedAt) {
+                    return@execute
+                }
+                remotePrefs.edit()
+                    .putString(SETTINGS_CONFIG_KEY, fullJson)
+                    .putLong(KEY_UPDATED_AT, updatedAt)
+                    .commit()
+            } catch (t: Throwable) {
+                Log.w("ConfigManager", "RemotePreferences sync skipped: ${t.message}")
+            }
+        }
+    }
+
     fun notifyHook(context: Context) {
         val appContext = context.applicationContext ?: context
         val fullJson: String
+        val updatedAt: Long
         val globalEnabled: Boolean
         val defaultIme: String
         val aggressiveRecheck: Boolean
@@ -326,81 +411,48 @@ object ConfigManager {
 
         synchronized(configLock) {
             fullJson = buildFullConfigJson(appContext)
+            updatedAt = getUpdatedAt(appContext)
             globalEnabled = isGlobalEnabled(appContext)
             defaultIme = getDefaultIme(appContext)
             aggressiveRecheck = isAggressiveRecheck(appContext)
             clipboardSync = isClipboardSync(appContext)
             appRulesJson = getPrefs(appContext).getString(KEY_APP_RULES, "{}") ?: "{}"
             groupsJson = json.encodeToString(getGroups(appContext))
-
-            // Queue root sync inside configLock so sequential mutations never reorder writes
-            rootSyncExecutor.execute {
-                var wroteGlobal = false
-                try {
-                    wroteGlobal = Settings.Global.putString(appContext.contentResolver, SETTINGS_CONFIG_KEY, fullJson)
-                } catch (t: Throwable) {
-                    Log.w("ConfigManager", "Settings.Global direct write deferred: ${t.message}")
-                }
-
-                var proc: Process? = null
-                try {
-                    val b64 = Base64.encodeToString(fullJson.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-                    proc = Runtime.getRuntime().exec("su")
-                    proc.outputStream.bufferedWriter().use { writer ->
-                        if (!wroteGlobal) {
-                            writer.write("pm grant ${appContext.packageName} android.permission.WRITE_SECURE_SETTINGS >/dev/null 2>&1\n")
-                        }
-                        writer.write("echo '$b64' | base64 -d > $SYSTEM_CONFIG_PATH.tmp && mv -f $SYSTEM_CONFIG_PATH.tmp $SYSTEM_CONFIG_PATH\n")
-                        writer.write("chmod 644 $SYSTEM_CONFIG_PATH >/dev/null 2>&1\n")
-                        writer.write("restorecon $SYSTEM_CONFIG_PATH >/dev/null 2>&1 || true\n")
-                        writer.write("exit\n")
-                        writer.flush()
-                    }
-                    val finished = proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
-                    if (!finished) {
-                        proc.destroyForcibly()
-                    }
-                } catch (ignored: Throwable) {
-                    proc?.destroyForcibly()
-                } finally {
-                    try {
-                        proc?.inputStream?.close()
-                        proc?.errorStream?.close()
-                    } catch (ignored: Throwable) {}
-                }
-
-                if (!wroteGlobal) {
-                    try {
-                        Settings.Global.putString(appContext.contentResolver, SETTINGS_CONFIG_KEY, fullJson)
-                    } catch (t: Throwable) {
-                        Log.w("ConfigManager", "Settings.Global retry failed: ${t.message}")
-                    }
-                }
-
-                // Targeted system broadcast with system-signed PendingIntent sender token & permission gate
-                try {
-                    val senderToken = PendingIntent.getBroadcast(
-                        appContext,
-                        0,
-                        Intent("io.github.marukon.imeauto.SENDER_TOKEN"),
-                        PendingIntent.FLAG_IMMUTABLE
-                    )
-                    val systemIntent = Intent(ACTION_SYNC_CONFIG).apply {
-                        setPackage("android")
-                        putExtra(EXTRA_SENDER_TOKEN, senderToken)
-                        putExtra(KEY_GLOBAL_ENABLED, globalEnabled)
-                        putExtra(KEY_DEFAULT_IME, defaultIme)
-                        putExtra(KEY_AGGRESSIVE_RECHECK, aggressiveRecheck)
-                        putExtra(KEY_CLIPBOARD_SYNC, clipboardSync)
-                        putExtra(KEY_APP_RULES, appRulesJson)
-                        putExtra(KEY_GROUPS, groupsJson)
-                        putExtra(SETTINGS_CONFIG_KEY, fullJson)
-                    }
-                    appContext.sendBroadcast(systemIntent, android.Manifest.permission.WRITE_SECURE_SETTINGS)
-                } catch (t: Throwable) {
-                    Log.w("ConfigManager", "Broadcast deferred: ${t.message}")
-                }
-            }
         }
+
+        // 1. Targeted system broadcast with system-signed PendingIntent sender token (system_server persists directly as UID 1000)
+        try {
+            val senderToken = PendingIntent.getBroadcast(
+                appContext,
+                0,
+                Intent("io.github.marukon.imeauto.SENDER_TOKEN"),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val systemIntent = Intent(ACTION_SYNC_CONFIG).apply {
+                setPackage("android")
+                putExtra(EXTRA_SENDER_TOKEN, senderToken)
+                putExtra(KEY_GLOBAL_ENABLED, globalEnabled)
+                putExtra(KEY_DEFAULT_IME, defaultIme)
+                putExtra(KEY_AGGRESSIVE_RECHECK, aggressiveRecheck)
+                putExtra(KEY_CLIPBOARD_SYNC, clipboardSync)
+                putExtra(KEY_APP_RULES, appRulesJson)
+                putExtra(KEY_GROUPS, groupsJson)
+                putExtra(SETTINGS_CONFIG_KEY, fullJson)
+                putExtra(KEY_UPDATED_AT, updatedAt)
+            }
+            appContext.sendBroadcast(systemIntent)
+        } catch (t: Throwable) {
+            Log.w("ConfigManager", "Broadcast deferred: ${t.message}")
+        }
+
+        // 2. Direct Settings.Global write (best-effort; succeeds immediately if WRITE_SECURE_SETTINGS is granted)
+        try {
+            Settings.Global.putString(appContext.contentResolver, SETTINGS_CONFIG_KEY, fullJson)
+        } catch (t: Throwable) {
+            Log.w("ConfigManager", "Settings.Global direct write deferred: ${t.message}")
+        }
+
+        // 3. LibXposed RemotePreferences sync (persisted in LSPosed daemon without root or app background)
+        syncToRemotePreferencesAsync(fullJson, updatedAt)
     }
 }

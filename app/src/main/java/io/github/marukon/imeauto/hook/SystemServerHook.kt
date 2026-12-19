@@ -28,7 +28,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 object SystemServerHook {
@@ -64,7 +63,7 @@ object SystemServerHook {
     }
 
 
-    private val isInitStarted = AtomicBoolean(false)
+    private val initLock = Any()
     private val stateLock = Any()
 
     @Volatile
@@ -78,6 +77,7 @@ object SystemServerHook {
         removeOnCancelPolicy = true
     }
 
+    @Volatile private var isSystemReadyHookInstalled = false
     @Volatile private var isForegroundHookInstalled = false
     @Volatile private var isImmsHookInstalled = false
     @Volatile private var isClipboardHookInstalled = false
@@ -87,6 +87,9 @@ object SystemServerHook {
     @Volatile private var isSettingsObserverRegistered = false
     @Volatile private var isConfigLoaded = false
     @Volatile private var isActiveFlagWritten = false
+    @Volatile private var lastAppliedJson: String? = null
+    @Volatile private var lastAppliedUpdatedAt: Long = 0L
+    @Volatile private var lastPersistedJson: String? = null
 
     // Configuration cache
     private val configGeneration = AtomicLong(0L)
@@ -110,25 +113,26 @@ object SystemServerHook {
     }
 
     fun init(xposedModule: XposedModule, classLoader: ClassLoader) {
-        if (!isInitStarted.compareAndSet(false, true)) return
-        module = xposedModule
+        synchronized(initLock) {
+            module = xposedModule
 
-        if (!isContextInitialized) {
-            HookUtils.getSystemContext()?.let { initSystemContext(it) }
-        }
+            if (!isContextInitialized) {
+                HookUtils.getSystemContext()?.let { initSystemContext(it) }
+            }
 
-        if (!isForegroundHookInstalled) {
-            hookActivityTaskManagerService(classLoader)
-            hookTaskAndActivityRecord(classLoader)
-        }
+            if (!isForegroundHookInstalled) {
+                hookActivityTaskManagerService(classLoader)
+                hookTaskAndActivityRecord(classLoader)
+            }
 
-        if (!isImmsHookInstalled) {
-            hookInputMethodManagerService(xposedModule, classLoader)
-        }
+            if (!isImmsHookInstalled) {
+                hookInputMethodManagerService(xposedModule, classLoader)
+            }
 
-        if (!isClipboardHookInstalled) {
-            ClipboardSyncHook.installHooks(xposedModule, classLoader, systemContext)
-            isClipboardHookInstalled = true
+            if (!isClipboardHookInstalled) {
+                ClipboardSyncHook.installHooks(xposedModule, classLoader, systemContext)
+                isClipboardHookInstalled = true
+            }
         }
     }
 
@@ -140,21 +144,24 @@ object SystemServerHook {
                 Class.forName("com.android.server.am.ActivityManagerService", false, classLoader)
             }
 
-            HookUtils.findFirstMethodNamed(atmsClass, "onSystemReady")?.let { onSystemReady ->
-                module?.hook(onSystemReady)
-                    ?.setPriority(XposedInterface.PRIORITY_DEFAULT)
-                    ?.intercept { chain ->
-                        val result = chain.proceed()
-                        try {
-                            val thisObj = chain.thisObject
-                            val contextField = HookUtils.findFieldInHierarchy(thisObj.javaClass, "mContext")
-                            (contextField?.get(thisObj) as? Context)?.let { initSystemContext(it) }
-                            switchExecutor.execute { ensureConfigAndReceiver() }
-                        } catch (t: Throwable) {
-                            HookUtils.logE("Failed in onSystemReady intercept", t)
+            if (!isSystemReadyHookInstalled) {
+                HookUtils.findFirstMethodNamed(atmsClass, "onSystemReady")?.let { onSystemReady ->
+                    module?.hook(onSystemReady)
+                        ?.setPriority(XposedInterface.PRIORITY_DEFAULT)
+                        ?.intercept { chain ->
+                            val result = chain.proceed()
+                            try {
+                                val thisObj = chain.thisObject
+                                val contextField = HookUtils.findFieldInHierarchy(thisObj.javaClass, "mContext")
+                                (contextField?.get(thisObj) as? Context)?.let { initSystemContext(it) }
+                                switchExecutor.execute { ensureConfigAndReceiver() }
+                            } catch (t: Throwable) {
+                                HookUtils.logE("Failed in onSystemReady intercept", t)
+                            }
+                            result
                         }
-                        result
-                    }
+                    isSystemReadyHookInstalled = true
+                }
             }
 
             // Legacy Android 9/10 hook
@@ -422,11 +429,10 @@ object SystemServerHook {
         isContextInitialized = true
         HookUtils.log("System context registered, writing boot-scoped active handshake flag")
 
-        ensureActiveFlagWritten(context)
-
-        switchExecutor.schedule({ ensureConfigAndReceiver() }, 1000, TimeUnit.MILLISECONDS)
-        switchExecutor.schedule({ ensureConfigAndReceiver() }, 3000, TimeUnit.MILLISECONDS)
-        switchExecutor.schedule({ ensureConfigAndReceiver() }, 8000, TimeUnit.MILLISECONDS)
+        switchExecutor.execute { ensureConfigAndReceiver() }
+        for (delayMs in longArrayOf(1000L, 3000L, 8000L, 15000L, 30000L)) {
+            switchExecutor.schedule({ ensureConfigAndReceiver() }, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun ensureActiveFlagWritten(context: Context) {
@@ -534,6 +540,7 @@ object SystemServerHook {
     }
 
     private fun registerConfigReceiver(context: Context) {
+        if (isReceiverRegistered) return
         try {
             // 1. Internal system_server user switch broadcast (not exported to third-party apps)
             val userSwitchFilter = IntentFilter(ACTION_USER_SWITCHED)
@@ -559,7 +566,7 @@ object SystemServerHook {
                 context.registerReceiver(userSwitchReceiver, userSwitchFilter)
             }
 
-            // 2. Module config sync broadcast gated by WRITE_SECURE_SETTINGS + PendingIntent sender token
+            // 2. Module config sync broadcast authenticated via sentFromPackage + system-signed PendingIntent sender token
             val syncFilter = IntentFilter(ConfigManager.ACTION_SYNC_CONFIG)
             val syncReceiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context?, intent: Intent?) {
@@ -569,7 +576,29 @@ object SystemServerHook {
                             return
                         }
                         if (intent.hasExtra(ConfigManager.SETTINGS_CONFIG_KEY) || intent.hasExtra(ConfigManager.KEY_APP_RULES)) {
-                            applyConfigFromIntent(intent, context)
+                            val fullJson = intent.getStringExtra(ConfigManager.SETTINGS_CONFIG_KEY)
+                            val hasGlobalEnabled = intent.hasExtra(ConfigManager.KEY_GLOBAL_ENABLED)
+                            val globalEnabledExtra = intent.getBooleanExtra(ConfigManager.KEY_GLOBAL_ENABLED, true)
+                            val defaultImeExtra = intent.getStringExtra(ConfigManager.KEY_DEFAULT_IME)
+                            val aggressiveExtra = intent.getBooleanExtra(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
+                            val clipboardSyncExtra = intent.getBooleanExtra(ConfigManager.KEY_CLIPBOARD_SYNC, false)
+                            val rulesJsonExtra = intent.getStringExtra(ConfigManager.KEY_APP_RULES)
+                            val groupsJsonExtra = intent.getStringExtra(ConfigManager.KEY_GROUPS)
+                            val updatedAtExtra = intent.getLongExtra(ConfigManager.KEY_UPDATED_AT, 0L)
+                            switchExecutor.execute {
+                                applyConfigFromBroadcast(
+                                    context = context,
+                                    fullJson = fullJson,
+                                    hasGlobalEnabled = hasGlobalEnabled,
+                                    globalEnabledExtra = globalEnabledExtra,
+                                    defaultImeExtra = defaultImeExtra,
+                                    aggressiveExtra = aggressiveExtra,
+                                    clipboardSyncExtra = clipboardSyncExtra,
+                                    rulesJsonExtra = rulesJsonExtra,
+                                    groupsJsonExtra = groupsJsonExtra,
+                                    updatedAtExtra = updatedAtExtra
+                                )
+                            }
                         }
                     } catch (t: Throwable) {
                         HookUtils.logE("Error processing ACTION_SYNC_CONFIG broadcast", t)
@@ -578,20 +607,9 @@ object SystemServerHook {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(
-                    syncReceiver,
-                    syncFilter,
-                    android.Manifest.permission.WRITE_SECURE_SETTINGS,
-                    null,
-                    Context.RECEIVER_EXPORTED
-                )
+                context.registerReceiver(syncReceiver, syncFilter, Context.RECEIVER_EXPORTED)
             } else {
-                context.registerReceiver(
-                    syncReceiver,
-                    syncFilter,
-                    android.Manifest.permission.WRITE_SECURE_SETTINGS,
-                    null
-                )
+                context.registerReceiver(syncReceiver, syncFilter)
             }
             isReceiverRegistered = true
             HookUtils.log("Registered authenticated ACTION_SYNC_CONFIG and internal ACTION_USER_SWITCHED receivers")
@@ -695,39 +713,116 @@ object SystemServerHook {
         return newRules
     }
 
-    private fun loadConfigFromAllSources(context: Context) {
-        var loaded = false
+    private data class ConfigCandidate(
+        val source: String,
+        val json: String,
+        val updatedAt: Long
+    )
+
+    private fun parseCandidate(source: String, rawJson: String?): ConfigCandidate? {
+        if (rawJson.isNullOrBlank()) return null
+        return try {
+            val root = JSONObject(rawJson)
+            val updatedAt = root.optString(ConfigManager.KEY_UPDATED_AT, "0").toLongOrNull() ?: 0L
+            ConfigCandidate(source, rawJson, updatedAt)
+        } catch (t: Throwable) {
+            HookUtils.log("Ignoring invalid config candidate from [$source]: ${t.message}")
+            null
+        }
+    }
+
+    private fun persistConfigInSystemServer(context: Context, jsonStr: String) {
+        if (jsonStr.isBlank() || jsonStr == lastPersistedJson) return
+
+        val currentGlobal = HookUtils.getGlobalString(context.contentResolver, ConfigManager.SETTINGS_CONFIG_KEY)
+        var globalSynced = currentGlobal == jsonStr
+        if (!globalSynced) {
+            globalSynced = HookUtils.putGlobalString(context.contentResolver, ConfigManager.SETTINGS_CONFIG_KEY, jsonStr)
+            if (globalSynced) {
+                HookUtils.log("Persisted config to Settings.Global from system_server")
+            }
+        }
+
+        var fileSynced = false
         try {
-            val globalConfig = Settings.Global.getString(context.contentResolver, ConfigManager.SETTINGS_CONFIG_KEY)
-            if (!globalConfig.isNullOrEmpty()) {
-                loaded = applyConfigFromJsonString(globalConfig, "Settings.Global")
+            val targetFile = File(ConfigManager.SYSTEM_CONFIG_PATH)
+            val existing = if (targetFile.exists() && targetFile.canRead()) targetFile.readText(Charsets.UTF_8) else null
+            if (existing == jsonStr) {
+                fileSynced = true
+            } else {
+                val tmpFile = File("${ConfigManager.SYSTEM_CONFIG_PATH}.tmp")
+                tmpFile.writeText(jsonStr, Charsets.UTF_8)
+                tmpFile.setReadable(true, false)
+                if (!tmpFile.renameTo(targetFile)) {
+                    targetFile.writeText(jsonStr, Charsets.UTF_8)
+                    targetFile.setReadable(true, false)
+                    tmpFile.delete()
+                }
+                fileSynced = true
+                HookUtils.log("Persisted config to ${ConfigManager.SYSTEM_CONFIG_PATH} from system_server")
             }
         } catch (t: Throwable) {
-            HookUtils.log("Settings.Global read error: ${t.message}")
+            HookUtils.log("Direct file persistence skipped in system_server: ${t.message}")
         }
 
-        if (!loaded) {
-            try {
-                val file = File(ConfigManager.SYSTEM_CONFIG_PATH)
-                if (file.exists() && file.canRead()) {
-                    val content = file.readText()
-                    if (content.isNotEmpty()) {
-                        loaded = applyConfigFromJsonString(content, "File(/data/system)")
-                    }
+        if (globalSynced || fileSynced) {
+            lastPersistedJson = jsonStr
+        }
+    }
+
+    private fun loadConfigFromAllSources(context: Context) {
+        // Priority 1-3: Independent system/daemon sources (zero dependency on app background)
+        val remoteJson = try {
+            module?.getRemotePreferences(ConfigManager.REMOTE_PREFS_GROUP)
+                ?.getString(ConfigManager.SETTINGS_CONFIG_KEY, null)
+        } catch (t: Throwable) {
+            null
+        }
+        val globalJson = HookUtils.getGlobalString(context.contentResolver, ConfigManager.SETTINGS_CONFIG_KEY)
+        val fileJson = try {
+            val file = File(ConfigManager.SYSTEM_CONFIG_PATH)
+            if (file.exists() && file.canRead()) file.readText(Charsets.UTF_8) else null
+        } catch (t: Throwable) {
+            HookUtils.log("File read error: ${t.message}")
+            null
+        }
+
+        val candidates = listOfNotNull(
+            parseCandidate("RemotePreferences", remoteJson),
+            parseCandidate("Settings.Global", globalJson),
+            parseCandidate("File(/data/system)", fileJson)
+        )
+
+        val best = candidates.maxByOrNull { it.updatedAt }
+        if (best != null) {
+            if (applyConfigFromJsonString(best.json, best.source)) {
+                if (globalJson != best.json || fileJson != best.json) {
+                    persistConfigInSystemServer(context, best.json)
                 }
-            } catch (t: Throwable) {
-                HookUtils.log("File read error: ${t.message}")
             }
         }
 
-        if (!loaded) {
+        // Priority 4: Bootstrap-only ContentProvider fallback when no persistent source has config yet
+        if (!isConfigLoaded) {
             loadConfigFromProvider(context)
         }
     }
 
-    private fun applyConfigFromJsonString(jsonStr: String, source: String): Boolean {
+    private fun applyConfigFromJsonString(jsonStr: String, source: String, forceApply: Boolean = false): Boolean {
         return try {
             val root = JSONObject(jsonStr)
+            val updatedAt = root.optString(ConfigManager.KEY_UPDATED_AT, "0").toLongOrNull() ?: 0L
+
+            if (!forceApply && isConfigLoaded) {
+                if (jsonStr == lastAppliedJson) {
+                    return true
+                }
+                if (updatedAt > 0L && lastAppliedUpdatedAt > 0L && updatedAt < lastAppliedUpdatedAt) {
+                    HookUtils.log("Ignoring stale config from [$source] (updatedAt=$updatedAt < $lastAppliedUpdatedAt)")
+                    return true
+                }
+            }
+
             if (root.has(ConfigManager.KEY_GLOBAL_ENABLED)) {
                 isGlobalEnabled = root.optBoolean(ConfigManager.KEY_GLOBAL_ENABLED, true)
             }
@@ -768,6 +863,10 @@ object SystemServerHook {
                 }
             }
             isConfigLoaded = true
+            lastAppliedJson = jsonStr
+            if (updatedAt > 0L) {
+                lastAppliedUpdatedAt = updatedAt
+            }
             configGeneration.incrementAndGet()
             HookUtils.log("Config applied from [$source]: ${appRules.size} rules, ${groupsMap.size} groups, configuredDefault='$configuredDefaultIme', aggressive=$aggressiveRecheck, enabled=$isGlobalEnabled")
             currentForegroundPackage?.let { handleForegroundAppChanged(it, userId = currentUserId, force = true) }
@@ -784,6 +883,7 @@ object SystemServerHook {
             val bundle = context.contentResolver.call(uri, "getConfig", null, null) ?: return
             val fullJson = bundle.getString(ConfigManager.SETTINGS_CONFIG_KEY)
             if (!fullJson.isNullOrEmpty() && applyConfigFromJsonString(fullJson, "Provider.fullJson")) {
+                persistConfigInSystemServer(context, fullJson)
                 return
             }
 
@@ -805,32 +905,44 @@ object SystemServerHook {
         }
     }
 
-    private fun applyConfigFromIntent(intent: Intent, context: Context) {
-        try {
-            val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-            HookUtils.putGlobalString(context.contentResolver, ACTIVE_FLAG_KEY, "boot:$bootCount")
-        } catch (ignored: Throwable) {}
+    private fun applyConfigFromBroadcast(
+        context: Context,
+        fullJson: String?,
+        hasGlobalEnabled: Boolean,
+        globalEnabledExtra: Boolean,
+        defaultImeExtra: String?,
+        aggressiveExtra: Boolean,
+        clipboardSyncExtra: Boolean,
+        rulesJsonExtra: String?,
+        groupsJsonExtra: String?,
+        updatedAtExtra: Long
+    ) {
+        ensureActiveFlagWritten(context)
 
-        val fullJson = intent.getStringExtra(ConfigManager.SETTINGS_CONFIG_KEY)
-        if (!fullJson.isNullOrEmpty() && applyConfigFromJsonString(fullJson, "Broadcast.fullJson")) {
+        if (!fullJson.isNullOrEmpty() && applyConfigFromJsonString(fullJson, "Broadcast.fullJson", forceApply = true)) {
+            persistConfigInSystemServer(context, fullJson)
             return
         }
 
-        isGlobalEnabled = intent.getBooleanExtra(ConfigManager.KEY_GLOBAL_ENABLED, true)
-        val imeFromIntent = intent.getStringExtra(ConfigManager.KEY_DEFAULT_IME)
-        configuredDefaultIme = if (isValidImeId(imeFromIntent)) imeFromIntent!! else ""
-        ClipboardSyncHook.setEnabled(isGlobalEnabled && intent.getBooleanExtra(ConfigManager.KEY_CLIPBOARD_SYNC, false))
-        aggressiveRecheck = intent.getBooleanExtra(ConfigManager.KEY_AGGRESSIVE_RECHECK, false)
+        if (hasGlobalEnabled) {
+            isGlobalEnabled = globalEnabledExtra
+        }
+        configuredDefaultIme = if (isValidImeId(defaultImeExtra)) defaultImeExtra!! else ""
+        ClipboardSyncHook.setEnabled(isGlobalEnabled && clipboardSyncExtra)
+        aggressiveRecheck = aggressiveExtra
 
-        intent.getStringExtra(ConfigManager.KEY_APP_RULES)?.takeIf { it.isNotEmpty() }?.let { rulesJson ->
+        rulesJsonExtra?.takeIf { it.isNotEmpty() }?.let { rulesJson ->
             runCatching {
                 appRules = parseAppRulesObject(JSONObject(rulesJson))
                 isConfigLoaded = true
             }.onFailure { HookUtils.logE("Failed to parse app rules JSON", it) }
         }
 
-        intent.getStringExtra(ConfigManager.KEY_GROUPS)?.takeIf { it.isNotEmpty() }?.let {
+        groupsJsonExtra?.takeIf { it.isNotEmpty() }?.let {
             parseGroupsJson(it)
+        }
+        if (updatedAtExtra > 0L) {
+            lastAppliedUpdatedAt = updatedAtExtra
         }
 
         configGeneration.incrementAndGet()
@@ -868,7 +980,7 @@ object SystemServerHook {
                 }
                 if (stale) return@execute
 
-                if (!isConfigLoaded || !isReceiverRegistered) {
+                if (!isConfigLoaded || !isReceiverRegistered || !isSettingsObserverRegistered || !isPackageReceiverRegistered || !isActiveFlagWritten) {
                     ensureConfigAndReceiver()
                 }
                 if (!isGlobalEnabled) return@execute

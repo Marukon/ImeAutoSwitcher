@@ -20,11 +20,13 @@ class ImeAutoApp : Application() {
                     ConfigManager.isFrameworkServiceConnected = true
                     ConfigManager.frameworkName = service.frameworkName ?: "LSPosed"
                     ConfigManager.frameworkVersion = service.frameworkVersion ?: ""
+                    ConfigManager.onXposedServiceBound(this@ImeAutoApp, service)
                 }
 
                 override fun onServiceDied(service: XposedService) {
                     Log.w("ImeAutoApp", "XposedService died")
                     ConfigManager.isFrameworkServiceConnected = false
+                    ConfigManager.onXposedServiceDied()
                 }
             })
         } catch (t: Throwable) {

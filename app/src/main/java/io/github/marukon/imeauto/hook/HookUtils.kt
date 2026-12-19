@@ -114,6 +114,17 @@ object HookUtils {
         }
     }
 
+    fun getGlobalString(resolver: ContentResolver, name: String): String? {
+        val token = android.os.Binder.clearCallingIdentity()
+        return try {
+            Settings.Global.getString(resolver, name)
+        } catch (t: Throwable) {
+            null
+        } finally {
+            android.os.Binder.restoreCallingIdentity(token)
+        }
+    }
+
     fun putGlobalString(resolver: ContentResolver, name: String, value: String): Boolean {
         val token = android.os.Binder.clearCallingIdentity()
         return try {
